@@ -78,7 +78,8 @@ def norm(path):
 
 def inside(root, rel):
     """root/rel, refusing absolute paths, '..' and anything that resolves outside root."""
-    if os.path.isabs(rel) or ".." in rel.split("/"):
+    # A drive letter (D:file) is not absolute to os.path.isabs on Windows, but leaves the root.
+    if os.path.isabs(rel) or ".." in rel.split("/") or os.path.splitdrive(rel)[0]:
         die(f"unsafe path in the corpus lists: {rel}")
     full = os.path.join(root, rel)
     real_root = os.path.realpath(root)
@@ -166,7 +167,7 @@ def run(repo, work, binary, lists):
             if p.returncode not in (0, 1):
                 die(f"{lst}: exit {p.returncode}: {p.stderr.decode(errors='replace')[:500]}")
             try:
-                with open(done[lst]) as g:
+                with open(done[lst], encoding="utf-8") as g:
                     comments = json.load(g)["comments"]
             except (ValueError, KeyError):
                 die(f"{lst}: {binary} did not print json1 output")
@@ -189,12 +190,12 @@ def run(repo, work, binary, lists):
 
 
 def load(work, lst):
-    with open(os.path.join(work, "out", lst + ".json")) as f:
+    with open(os.path.join(work, "out", lst + ".json"), encoding="utf-8") as f:
         return json.load(f)["comments"]
 
 
 def numbers(repo, work, lists):
-    with open(os.path.join(repo, "results", "numbers.json")) as f:
+    with open(os.path.join(repo, "results", "numbers.json"), encoding="utf-8") as f:
         theirs = json.load(f)["zsh"]
     print(f"\n{'':10} {'run':22} {'files':>6} {'stops':>6} {'comments':>9}")
     total = collections.Counter()
@@ -414,14 +415,14 @@ def ztst(work, binary):
 def overlap(repo, zsh_eval_work, lists):
     """How many of their listed files are also in zsherlock's corpora, matched by repository URL."""
     ours = {}
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "corpus.lock")) as f:
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "corpus.lock"), encoding="utf-8") as f:
         for line in f:
             if line.strip() and not line.startswith("#"):
                 group, name, url, commit = line.split()
                 ours[url] = (group, name, commit)
     listed = {}
     for group in ("zsh-main", "zsh-holdout"):
-        with open(os.path.join(zsh_eval_work, group + ".list")) as f:
+        with open(os.path.join(zsh_eval_work, group + ".list"), encoding="utf-8") as f:
             paths = (norm(line.strip()) for line in f if line.strip())
             listed[group] = {p[len(group) + 1:] if p.startswith(group + "/") else p for p in paths}
     total = collections.Counter()
