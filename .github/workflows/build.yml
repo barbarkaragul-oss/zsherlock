@@ -31,8 +31,10 @@ jobs:
           cat source/tags
 
       - name: Package Source
+        # No setgitversion: its git describe fails while the repository has no tags, and
+        # zsherlock keeps ShellCheck's version on the "version:" line of every build, for
+        # editor plugins. The first line of --version names zsherlock's own version.
         run: |
-          grep "stable" source/tags || ./setgitversion
           cabal sdist
           mv dist-newstyle/sdist/*.tar.gz source/source.tar.gz
 
