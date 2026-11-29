@@ -127,6 +127,11 @@ The figures for adios-404's branch and for ShellCheck are read from their reposi
 - Some messages still use ShellCheck's name, for example SC1071 and the `-x` hint of SC1091.
   They keep ShellCheck's wording so that bash and sh output stays the same as ShellCheck's.
 
+## Contributing
+
+Reports about zsh scripts and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md)
+for how to report a problem, how changes are tested and measured, and how they are reviewed.
+
 ## Credits
 
 - ShellCheck is written by Vidar Holen and a long list of contributors.

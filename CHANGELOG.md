@@ -1,3 +1,16 @@
+## Unreleased
+### Added
+- `CONTRIBUTING.md`: how to report a problem, how changes are tested,
+  measured and reviewed, and how contributors are named
+- Issue templates for zsherlock: a bug report and a feature request that
+  ask for the zsh version and what zsh itself does, and links to ShellCheck
+  for warnings' meanings and for bash/sh problems
+
+### Fixed
+- The release job looks again for up to half a minute when a new draft
+  release does not show in GitHub's list at once; the first run of v0.1.0
+  stopped there
+
 ## zsherlock v0.1.0
 The first release of zsherlock, an unofficial fork of ShellCheck with zsh
 support. It is built on ShellCheck's master branch after 0.11.0 (`400706c`,
