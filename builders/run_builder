@@ -28,5 +28,15 @@ do
 
   # The images come from ShellCheck and carry its build script, which looks for a
   # program called shellcheck. Run this repository's script instead, which builds zsherlock.
-  docker run -i -v "$(realpath "$dir/build"):/usr/bin/build:ro" "$(< "$tagfile")" < "$file" | tar xz
+  script=$(realpath "$dir/build")
+  if [ ! -f "$script" ] || [ ! -x "$script" ]
+  then
+    echo >&2 "$script is not an executable file"
+    exit 2
+  fi
+  # -v rather than --mount: --mount splits its value at commas, so a path with a comma
+  # would break it. The check above already rules out a missing script, which -v would
+  # otherwise mount as a new empty folder.
+  docker run -i -v "$script:/usr/bin/build:ro" \
+    "$(< "$tagfile")" < "$file" | tar xz
 done
