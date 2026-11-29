@@ -125,7 +125,7 @@ jobs:
         run: find .
 
       - name: Work around GitHub permissions bug
-        run: chmod +x *.bin/*/shellcheck*
+        run: chmod +x *.bin/*/zsherlock*
 
       - name: Package binaries and man
         run: |
@@ -142,3 +142,29 @@ jobs:
         with:
           name: deploy
           path: deploy/
+
+  release:
+    name: Publish the release
+    # Only for version tags such as v0.1.0, and only when every test run passed
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [package_binary, run_tests]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download the packaged binaries
+        uses: actions/download-artifact@v8
+        with:
+          name: deploy
+          path: deploy/
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd deploy
+          ls -l
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "zsherlock $TAG" \
+            --notes "zsherlock is an unofficial fork of ShellCheck with zsh support. See the README and CHANGELOG for what it changes and its known limitations." \
+            zsherlock-"$TAG"*

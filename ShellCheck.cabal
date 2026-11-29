@@ -1,16 +1,19 @@
 Name:             ShellCheck
 Version:          0.11.0
-Synopsis:         Shell script analysis tool
+Synopsis:         Shell script analysis tool with zsh support (zsherlock)
 License:          GPL-3
 License-file:     LICENSE
 Category:         Static Analysis
-Author:           Vidar Holen
-Maintainer:       vidar@vidarholen.net
-Homepage:         https://www.shellcheck.net/
+Author:           Vidar Holen and contributors; zsh support by adios-404 and barbarkaragul-oss
+Maintainer:       barbarkaragul-oss
+Homepage:         https://github.com/barbarkaragul-oss/zsherlock
 Build-Type:       Simple
 Cabal-Version:    1.18
-Bug-reports:      https://github.com/koalaman/shellcheck/issues
+Bug-reports:      https://github.com/barbarkaragul-oss/zsherlock/issues
 Description:
+  zsherlock is an unofficial fork of ShellCheck that also checks zsh scripts.
+  It is not affiliated with the ShellCheck project.
+  .
   The goals of ShellCheck are:
   .
   * To point out and clarify typical beginner's syntax issues,
@@ -29,7 +32,7 @@ Extra-Doc-Files:
     CHANGELOG.md
 Extra-Source-Files:
     -- documentation
-    shellcheck.1.md
+    zsherlock.1.md
     -- A script to build the man page using pandoc
     manpage
     -- convenience script for stripping tests
@@ -39,7 +42,7 @@ Extra-Source-Files:
 
 source-repository head
     type: git
-    location: https://github.com/koalaman/shellcheck.git
+    location: https://github.com/barbarkaragul-oss/zsherlock.git
 
 flag dev-mode
     manual: True
@@ -113,7 +116,7 @@ library
     if impl(ghc >= 8.2)
       ghc-options: -fexpose-all-unfoldings -fspecialise-aggressively
 
-executable shellcheck
+executable zsherlock
     if impl(ghc < 8.0)
       build-depends:
         semigroups

@@ -1,14 +1,21 @@
-% SHELLCHECK(1) Shell script analysis tool
+% ZSHERLOCK(1) Shell script analysis tool with zsh support
 
 # NAME
 
-shellcheck - Shell script analysis tool
+zsherlock - Shell script analysis tool with zsh support
 
 # SYNOPSIS
 
-**shellcheck** [*OPTIONS*...] [--files-from=FILE] *FILES*...
+**zsherlock** [*OPTIONS*...] [--files-from=FILE] *FILES*...
 
 # DESCRIPTION
+
+zsherlock is an unofficial fork of ShellCheck that also checks zsh scripts:
+files starting with `#!/bin/zsh`, files checked with `-s zsh`, `.zsh` files,
+zsh startup files and `#compdef`/`#autoload` functions. It is not affiliated
+with the ShellCheck project. Directives (`# shellcheck ...`) and `.shellcheckrc`
+files work as in ShellCheck, and this page uses ShellCheck's name for the
+analysis.
 
 ShellCheck is a static analysis and linting tool for sh/bash scripts. It's
 mainly focused on handling typical beginner and intermediate level syntax
@@ -33,7 +40,7 @@ not warn at all, as `ksh` supports decimals in arithmetic contexts.
 
 **-a**,\ **--check-sourced**
 
-:   Emit warnings in sourced files. Normally, `shellcheck` will only warn
+:   Emit warnings in sourced files. Normally, `zsherlock` will only warn
     about issues in the specified files. With this option, any issues in
     sourced files will also be reported.
 
@@ -70,7 +77,7 @@ not warn at all, as `ksh` supports decimals in arithmetic contexts.
 
 **-f** *FORMAT*, **--format=***FORMAT*
 
-:   Specify the output format of shellcheck, which prints its results in the
+:   Specify the output format of zsherlock, which prints its results in the
     standard output. Subsequent **-f** options are ignored, see **FORMATS**
     below for more information.
 
@@ -133,7 +140,7 @@ not warn at all, as `ksh` supports decimals in arithmetic contexts.
 **-x**,\ **--external-sources**
 
 :   Follow `source` statements even when the file is not specified as input.
-    By default, `shellcheck` will only follow files specified on the command
+    By default, `zsherlock` will only follow files specified on the command
     line (plus `/dev/null`). This option allows following any file the script
     may `source`.
 
@@ -162,7 +169,7 @@ not warn at all, as `ksh` supports decimals in arithmetic contexts.
 :   GCC compatible output. Useful for editors that support compiling and
     showing syntax errors.
 
-    For example, in Vim, `:set makeprg=shellcheck\ -f\ gcc\ %` will allow
+    For example, in Vim, `:set makeprg=zsherlock\ -f\ gcc\ %` will allow
     using `:make` to check the script, and `:cnext` to jump to the next error.
 
         <file>:<line>:<column>: <type>: <message> [SC####]
@@ -303,7 +310,7 @@ Valid keys are:
 
 **source**
 :   Overrides the filename included by a `source`/`.` statement. This can be
-    used to tell shellcheck where to look for a file whose name is determined
+    used to tell zsherlock where to look for a file whose name is determined
     at runtime, or to skip a source by telling it to use `/dev/null`.
 
 **source-path**
@@ -448,12 +455,13 @@ fail accordingly. For unconventional or dynamic uses of the `[` command, use
 
 Bugs and issues can be reported on GitHub:
 
-https://github.com/koalaman/shellcheck/issues
+https://github.com/barbarkaragul-oss/zsherlock/issues
 
 # AUTHORS
 
 ShellCheck is developed and maintained by Vidar Holen, with assistance from a
-long list of wonderful contributors.
+long list of wonderful contributors. The zsh support was started by adios-404
+and continued by barbarkaragul-oss.
 
 # COPYRIGHT
 

@@ -6,10 +6,10 @@ set -xe
   mkdir "$TARGETNAME"
   cp /etc/cabal.project .
   cabal build --enable-executable-static
-  find . -name shellcheck -type f -exec mv {} "$TARGETNAME/" \;
+  find . -name zsherlock -type f -exec mv {} "$TARGETNAME/" \;
   ls -l "$TARGETNAME"
-  "$TARGET-strip" -s "$TARGETNAME/shellcheck"
+  "$TARGET-strip" -s "$TARGETNAME/zsherlock"
   ls -l "$TARGETNAME"
-  "qemu-${TARGET%%-*}" "$TARGETNAME/shellcheck" --version
+  "qemu-${TARGET%%-*}" "$TARGETNAME/zsherlock" --version
 } >&2
 tar czv "$TARGETNAME"

@@ -10,10 +10,10 @@ set -xe
   mkdir "$TARGETNAME"
   cp /etc/cabal.project .
   cabal build
-  find dist*/ -name shellcheck.exe -type f -ls -exec mv {} "$TARGETNAME/" \;
+  find dist*/ -name zsherlock.exe -type f -ls -exec mv {} "$TARGETNAME/" \;
   ls -l "$TARGETNAME"
-  wine /binutils/ucrt64/bin/strip.exe -s "$TARGETNAME/shellcheck.exe"
+  wine /binutils/ucrt64/bin/strip.exe -s "$TARGETNAME/zsherlock.exe"
   ls -l "$TARGETNAME"
-  wine "$TARGETNAME/shellcheck.exe" --version
+  wine "$TARGETNAME/zsherlock.exe" --version
 } >&2
 tar czv "$TARGETNAME"

@@ -7,10 +7,10 @@ set -xe
   cabal update
   cp /etc/cabal.project .
   cabal build --enable-executable-static
-  find . -name shellcheck -type f -exec mv {} "$TARGETNAME/" \;
+  find . -name zsherlock -type f -exec mv {} "$TARGETNAME/" \;
   ls -l "$TARGETNAME"
-  strip -s "$TARGETNAME/shellcheck"
+  strip -s "$TARGETNAME/zsherlock"
   ls -l "$TARGETNAME"
-  "$TARGETNAME/shellcheck" --version
+  "$TARGETNAME/zsherlock" --version
 } >&2
 tar czv "$TARGETNAME"

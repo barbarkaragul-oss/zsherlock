@@ -6,11 +6,11 @@ set -xe
   mkdir "$TARGETNAME"
   cp /etc/cabal.project .
   cabal build --enable-executable-static
-  find . -name shellcheck -type f -exec mv {} "$TARGETNAME/" \;
+  find . -name zsherlock -type f -exec mv {} "$TARGETNAME/" \;
   ls -l "$TARGETNAME"
-  "$TARGET-strip" -s "$TARGETNAME/shellcheck"
+  "$TARGET-strip" -s "$TARGETNAME/zsherlock"
   ls -l "$TARGETNAME"
-  "$TARGET-readelf" -A "$TARGETNAME/shellcheck" | grep "Tag_CPU_arch: v6$"
-  qemu-arm -cpu arm1176 "$TARGETNAME/shellcheck" --version
+  "$TARGET-readelf" -A "$TARGETNAME/zsherlock" | grep "Tag_CPU_arch: v6$"
+  qemu-arm -cpu arm1176 "$TARGETNAME/zsherlock" --version
 } >&2
 tar czv "$TARGETNAME"

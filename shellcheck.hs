@@ -92,7 +92,7 @@ defaultOptions = Options {
     rcfile = Nothing
 }
 
-usageHeader = "Usage: shellcheck [OPTIONS...] FILES..."
+usageHeader = "Usage: zsherlock [OPTIONS...] FILES..."
 options = [
     Option "a" ["check-sourced"]
         (NoArg $ Flag "sourced" "false") "Include warnings from sourced files",
@@ -789,11 +789,17 @@ verifyFiles files =
         printErr $ usageInfo usageHeader options
         throwError SyntaxFailure
 
+-- zsherlock's own version. The "version:" line keeps the version of ShellCheck that
+-- this is built on, because editor plugins read that line to decide which ShellCheck
+-- features they can use.
+zsherlockVersion = "0.1.0"
+
 printVersion = do
-    putStrLn   "ShellCheck - shell script analysis tool"
+    putStrLn $ "zsherlock " ++ zsherlockVersion ++ " - shell script analysis tool with zsh support"
+    putStrLn   "an unofficial fork of ShellCheck, not affiliated with the ShellCheck project"
     putStrLn $ "version: " ++ shellcheckVersion
     putStrLn   "license: GNU General Public License, version 3"
-    putStrLn   "website: https://www.shellcheck.net"
+    putStrLn   "website: https://github.com/barbarkaragul-oss/zsherlock"
 
 printOptional = do
     mapM f list

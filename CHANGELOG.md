@@ -1,3 +1,29 @@
+## zsherlock v0.1.0
+The first release of zsherlock, an unofficial fork of ShellCheck with zsh
+support. It is built on ShellCheck's master branch after 0.11.0 (`400706c`,
+the "Git" section below) and on adios-404's zsh branch.
+
+### Added
+- zsh support, as listed in the "Git" section below, from adios-404's zsh branch
+- zsh: `end[x]=1` in a loop, `[[ $x == \] ]]`, an `if` with no `then` before an
+  enclosing `fi`/`done`/`}` (SC1049) and `a=1 time make` (new SC1900) are read
+  the way zsh reads them
+- zsh rules against false alarms in completion functions, Oh My Zsh themes,
+  powerlevel10k and spaceship settings, glob qualifiers, joins, integer
+  parameters and deferred code in single quotes
+- `zsh-eval/`: one command that measures parsing, warnings, bash/sh output
+  against upstream, `zsh -n` on zsh's own tests, and speed side by side
+- `zsh-eval/adios404.py`: the same measures on adios-404's pinned corpus, with
+  their list of 46 real bugs and their hand labels
+
+### Changed
+- The program is called `zsherlock`. `--version` names it, and its `version:`
+  line keeps the ShellCheck version so that editor plugins keep working
+- About 40% less time than ShellCheck on bash/sh scripts, with the same
+  output: the data-flow states are computed only when a check asks for them,
+  the "did you mean" hint of SC2153/SC2154 skips names that cannot match, the
+  runtime clock is off, and GHC specialises the library for the program
+
 ## Git
 ### Added
 - Add `--files-from` option to read input files from a file

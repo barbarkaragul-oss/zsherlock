@@ -28,11 +28,13 @@ box() { # box CPUS [docker options] -- command
 build() { # build SOURCE_DIR NAME
   need_space
   # cabal update must not run in the read-only source directory
+  # The program is called shellcheck in upstream and older commits, zsherlock from the rename on
   box "$CPUS" -v "$1:/src:ro" -v "$CABAL:/root/.cabal" -v "$WORK:/work" -w /work -- bash -ec "
     cabal update > /work/out/cabal-update-$2.log 2>&1
     cd /src
-    cabal build --builddir=/work/dist-$2 exe:shellcheck > /work/out/build-$2.log 2>&1
-    cp \"\$(cabal list-bin --builddir=/work/dist-$2 exe:shellcheck)\" /work/bin/$2" || {
+    exe=\$(awk '/^executable /{print \$2; exit}' ShellCheck.cabal)
+    cabal build --builddir=/work/dist-$2 exe:\$exe > /work/out/build-$2.log 2>&1
+    cp \"\$(cabal list-bin --builddir=/work/dist-$2 exe:\$exe)\" /work/bin/$2" || {
       echo "build of $2 failed:" >&2
       tail -n 20 "$WORK/out/build-$2.log" "$WORK/out/cabal-update-$2.log" >&2 || true
       exit 1
