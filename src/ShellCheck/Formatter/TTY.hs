@@ -17,7 +17,7 @@
     You should have received a copy of the GNU General Public License
     along with this program.  If not, see <https://www.gnu.org/licenses/>.
 -}
-module ShellCheck.Formatter.TTY (format, wikiLink) where
+module ShellCheck.Formatter.TTY (format, wikiLink, wikiLinkFor) where
 
 import ShellCheck.Fixer
 import ShellCheck.Interface
@@ -36,6 +36,15 @@ import System.Info
 import qualified Data.List.NonEmpty as NE
 
 wikiLink = "https://www.shellcheck.net/wiki/"
+
+-- zsherlock's own codes are documented in its repository, not on ShellCheck's wiki:
+-- SC1900, and its own checks from SC4001 up.
+zsherlockDocs = "https://github.com/barbarkaragul-oss/zsherlock/blob/main/doc/checks/"
+
+wikiLinkFor :: Integer -> String
+wikiLinkFor code
+    | code == 1900 || (code >= 4000 && code < 5000) = zsherlockDocs ++ "SC" ++ show code ++ ".md"
+    | otherwise = wikiLink ++ "SC" ++ show code
 
 -- An arbitrary Ord thing to order warnings
 type Ranking = (Char, Severity, Integer)
@@ -102,7 +111,7 @@ outputWiki errRef = do
         mapM_ showErr issues
   where
     showErr (_, code, msg) =
-        putStrLn $ "  " ++ wikiLink ++ "SC" ++ show code ++ " -- " ++ shorten msg
+        putStrLn $ "  " ++ wikiLinkFor code ++ " -- " ++ shorten msg
     limit = 36
     shorten msg =
         if length msg < limit

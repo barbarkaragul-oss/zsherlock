@@ -1,5 +1,15 @@
 ## Unreleased
 ### Added
+- zsherlock's own zsh checks, from SC4001 up, a range ShellCheck does not use:
+  - SC4001: a case item that ends in `;` or a line break before a `(pattern)`
+    line, which zsh then runs as a subshell command (adios-404's bug #23)
+  - SC4002: `(( ))` used as a command argument, which is a glob in zsh, not
+    arithmetic; the fix adds the `$` (adios-404's bug #31)
+- `doc/checks/`: pages for zsherlock's own codes (SC1900, SC4001, SC4002). The
+  terminal output and `--list-optional` link there for them instead of to
+  ShellCheck's wiki, which has no such pages
+- `zsh-eval/adios404.py` counts, apart from adios-404's own codes, the bugs in
+  their list that zsherlock's own checks were written for
 - `CONTRIBUTING.md`: how to report a problem, how changes are tested,
   measured and reviewed, and how contributors are named
 - Issue templates for zsherlock: a bug report and a feature request that

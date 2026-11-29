@@ -208,6 +208,8 @@ nodeChecks = [
     ,checkPlusEqualsNumber
     ,checkExpansionWithRedirection
     ,checkUnaryTestA
+    ,checkZshCaseItemSubshell
+    ,checkZshArithmeticGlob
     ]
 
 optionalChecks = map fst optionalTreeChecks
@@ -5943,6 +5945,79 @@ checkUnaryTestA params t =
             styleWithFix id 2331 "For file existence, prefer standard -e over legacy -a." $
                 fixWith [replaceStart id params 2 "-e"]
         _ -> return ()
+
+
+-- zsherlock's own zsh checks. They use SC4001 and up, a range ShellCheck does not use,
+-- and are documented in doc/checks/ in zsherlock's repository.
+
+prop_checkZshCaseItemSubshell1 = verify checkZshCaseItemSubshell "#!/bin/zsh\ncase $1 in\n  (a)\n    print one\n    ;\n\n  (b)\n    print two;;\nesac"
+prop_checkZshCaseItemSubshell2 = verify checkZshCaseItemSubshell "#!/bin/zsh\ncase $1 in\n  (a) print one\n  (b|c)\n    print two;;\nesac"
+prop_checkZshCaseItemSubshell3 = verify checkZshCaseItemSubshell "#!/bin/zsh\ncase $1 in\n  (a) print one;\n  (*.txt) ;;\nesac"
+prop_checkZshCaseItemSubshell4 = verify checkZshCaseItemSubshell "#!/bin/zsh\ncase $1 in\n  a) print one;\n  ('-h'|--help)\n    usage;;\nesac"
+prop_checkZshCaseItemSubshell5 = verifyNot checkZshCaseItemSubshell "#!/bin/zsh\ncase $1 in\n  (a) print one;;\n  (b) print two;;\nesac"
+prop_checkZshCaseItemSubshell6 = verifyNot checkZshCaseItemSubshell "#!/bin/zsh\ncase $1 in\n  (a) cd x; (make install);;\nesac"
+prop_checkZshCaseItemSubshell7 = verifyNot checkZshCaseItemSubshell "#!/bin/zsh\ncase $1 in\n  (a) (make);;\nesac"
+prop_checkZshCaseItemSubshell8 = verifyNot checkZshCaseItemSubshell "#!/bin/zsh\ncase $1 in\n  (a) cd x; ($cmd);;\nesac"
+prop_checkZshCaseItemSubshell9 = verifyNot checkZshCaseItemSubshell "#!/bin/zsh\ncase $1 in\n  (a) cd x; (make) > log;;\nesac"
+prop_checkZshCaseItemSubshell10 = verifyNot checkZshCaseItemSubshell "#!/bin/zsh\ncase $1 in\n  (a) cd x; (make) &\n  wait;;\nesac"
+prop_checkZshCaseItemSubshell11 = verifyNot checkZshCaseItemSubshell "#!/bin/zsh\nfoo; (b)\nbar"
+prop_checkZshCaseItemSubshell12 = verifyNot checkZshCaseItemSubshell "#!/bin/bash\ncase $1 in\n  (a)\n    echo one;\n  (b)\n    echo two;;\nesac"
+-- A case item that ends in ; or a line break instead of ;; goes on into the next line, so in
+-- zsh a following (pattern) line is a subshell that runs the pattern as a command, as in
+-- adios-404's bug #23. Only words made of literals and globs count, and not the first command
+-- of an item, which can be a real subshell.
+checkZshCaseItemSubshell params t =
+    when (shellType params == Zsh) $
+        case t of
+            T_CaseExpression _ _ items ->
+                sequence_ [check cmd | (_, _, body) <- items, cmd <- drop 1 body]
+            _ -> return ()
+  where
+    check cmd =
+        case cmd of
+            T_Pipeline _ [] [T_Redirecting _ [] (T_Subshell id [T_Pipeline _ _ cmds])]
+                | all isPatternWord cmds ->
+                    warn id 4001 "This runs as a subshell, not as a new case item. Did you forget ;; before it?"
+            _ -> return ()
+    isPatternWord cmd =
+        case cmd of
+            T_Redirecting _ [] (T_SimpleCommand _ [] [word]) -> isJust $ getGlobOrLiteralString word
+            _ -> False
+
+
+prop_checkZshArithmeticGlob1 = verify checkZshArithmeticGlob "#!/bin/zsh\nshift (( $2 - 1 )) words"
+prop_checkZshArithmeticGlob2 = verify checkZshArithmeticGlob "#!/bin/zsh\nprint ((n+1))"
+prop_checkZshArithmeticGlob3 = verify checkZshArithmeticGlob "#!/bin/zsh\nreturn ((ret))"
+prop_checkZshArithmeticGlob4 = verifyNot checkZshArithmeticGlob "#!/bin/zsh\nshift $(( $2 - 1 )) words"
+prop_checkZshArithmeticGlob5 = verifyNot checkZshArithmeticGlob "#!/bin/zsh\n(( n = n + 1 ))"
+prop_checkZshArithmeticGlob6 = verifyNot checkZshArithmeticGlob "#!/bin/zsh\nprint -l *.(c|h) (#i)readme* ((a|b)|c) ((a)|(b))"
+prop_checkZshArithmeticGlob7 = verifyNot checkZshArithmeticGlob "#!/bin/zsh\nls ((#i)foo) ((a|b)) ((x))(N)"
+prop_checkZshArithmeticGlob8 = verifyNot checkZshArithmeticGlob "#!/bin/zsh\nprint '(( n - 1 ))' \"(( n ))\""
+prop_checkZshArithmeticGlob9 = verifyNot checkZshArithmeticGlob "#!/bin/zsh\nif (( n > 1 )); then print ok; fi"
+prop_checkZshArithmeticGlob10 = verifyNot checkZshArithmeticGlob "#!/bin/zsh\nT_SUB \"adds a plugin\" ((\n  zplug foo/bar\n  t_ok $? \"added\"\n))"
+-- In zsh, (( )) in an argument is a pattern group inside a pattern group: a glob, which fails
+-- with "no matches found" or expands to file names. It's never arithmetic there, as in
+-- adios-404's bug #31, `shift (( $2 - 1 )) words`. Only words that are exactly ((...)), with no
+-- | at either level, count: anything else around them makes a real pattern more likely.
+checkZshArithmeticGlob params t =
+    when (shellType params == Zsh) $
+        case t of
+            T_SimpleCommand _ _ (_:args) -> mapM_ check args
+            _ -> return ()
+  where
+    check word =
+        case word of
+            T_NormalWord id [T_Extglob _ "" [T_NormalWord _ [T_Extglob _ "" [_]]]]
+                | onOneLine id ->
+                    warnWithFix id 4002 "In zsh, (( )) in an argument is a glob pattern, not arithmetic. Use $(( )) instead." $
+                        fixWith [replaceStart id params 0 "$"]
+            _ -> return ()
+    -- A (( )) argument over several lines is something else, like the test blocks of zspec,
+    -- the test tool of zplug, whose files zsh itself can't run.
+    onOneLine id =
+        case Map.lookup id (tokenPositions params) of
+            Just (start, end) -> posLine start == posLine end
+            Nothing -> True
 
 return []
 runTests =  $( [| $(forAllProperties) (quickCheckWithResult (stdArgs { maxSuccess = 1 }) ) |])

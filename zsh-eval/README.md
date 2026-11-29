@@ -21,7 +21,7 @@ zsh-eval/adios404.py CORPUS_REPO WORKDIR BINARY [--syntax] [--overlap WORK]   # 
 | `report.py`, `baseline.json` | summary, compared with the recorded numbers |
 | `ztst.py` | every code chunk of zsh's own tests, `zsh -n` against the candidate; writes `out/ztst.tsv` and `out/ztst.json` |
 | `speed.py` | the candidate against the `REF` build on the main zsh corpus, and against upstream on a fixed sample of 1,500 bash/sh files; writes `out/speed-*.tsv` and `out/speed-*.json` |
-| `adios404.py` | a binary on [adios-404's pinned corpus](https://github.com/adios-404/shellcheck-zsh-corpus): parse stops and comments next to their published numbers, their 46 real bugs, their hand-labelled warnings, with `--syntax` their syntax snippets and their split of zsh's own tests, and with `--overlap` how many of their files are in these corpora. Their repository is read as data and none of its code runs; give it a WORKDIR of its own, it never deletes anything |
+| `adios404.py` | a binary on [adios-404's pinned corpus](https://github.com/adios-404/shellcheck-zsh-corpus): parse stops and comments next to their published numbers, their 46 real bugs (and, counted apart, the ones zsherlock's own checks were written for), their hand-labelled warnings, with `--syntax` their syntax snippets and their split of zsh's own tests, and with `--overlap` how many of their files are in these corpora. Their repository is read as data and none of its code runs; give it a WORKDIR of its own, it never deletes anything |
 
 Results land in `$WORK/out/summary.md`. The exit status is 0 only when every
 measure equals the baseline. Change `baseline.json` deliberately, together with
