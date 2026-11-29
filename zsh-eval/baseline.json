@@ -1,10 +1,10 @@
 {
   "zsh_main_files": 2168,
   "zsh_main_unparsed": 1,
-  "zsh_main_diagnostics": 3170,
+  "zsh_main_diagnostics": 3175,
   "zsh_holdout_files": 394,
   "zsh_holdout_unparsed": 0,
-  "zsh_holdout_diagnostics": 2703,
+  "zsh_holdout_diagnostics": 2686,
   "bash_files": 9221,
   "bash_identical": 9218,
   "bash_different": 3,

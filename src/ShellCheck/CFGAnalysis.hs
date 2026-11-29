@@ -62,6 +62,7 @@ module ShellCheck.CFGAnalysis (
     ,variableMayBeArray
     ,variableMayBeAssignedInteger
     ,variableMustBeDeclaredReadonly
+    ,variableIsDefinitelyNonEmpty
     ,ShellCheck.CFGAnalysis.runTests -- STRIP
     ) where
 
@@ -180,6 +181,16 @@ variableMayBeAssignedInteger state var = do
     value <- M.lookup var $ variablesInScope state
     return $ (numericalStatus $ variableValue value) >= NumericalStatusMaybe
 
+-- Only scalar values are modeled. A numeric declaration supplies a value even
+-- if the assignment that preceded it was empty or unknown.
+variableIsDefinitelyNonEmpty :: VariableState -> Bool
+variableIsDefinitelyNonEmpty state =
+    all (S.notMember CFVPArray) properties
+    && (not (mayBeEmpty $ variableValue state) || all isNumeric properties)
+  where
+    properties = variableProperties state
+    isNumeric props = S.member CFVPInteger props || S.member CFVPFloat props
+
 getDataForNode analysis node = M.lookup node $ nodeToData analysis
 
 -- The current state of data flow at a point in the program, potentially as a diff
@@ -208,24 +219,21 @@ unreachableState = modified newInternalState {
 }
 
 -- The default state we assume we get from the environment
-createEnvironmentState :: InternalState
-createEnvironmentState = do
+createEnvironmentState :: Bool -> InternalState
+createEnvironmentState trackEmptiness = do
     foldl' (flip ($)) newInternalState $ concat [
         addVars Data.internalVariables unknownVariableState,
         addVars Data.variablesWithoutSpaces spacelessVariableState,
-        addVars Data.specialIntegerVariables integerVariableState
+        map (\name -> insertGlobal name $ integerVariableState name) Data.specialIntegerVariables
         ]
   where
     addVars names val = map (\name -> insertGlobal name val) names
     spacelessVariableState = unknownVariableState {
-        variableValue = VariableValue {
-            literalValue = Nothing,
-            spaceStatus = SpaceStatusClean,
-            numericalStatus = NumericalStatusUnknown
-        }
+        variableValue = unknownVariableValue { spaceStatus = SpaceStatusClean }
     }
-    integerVariableState = unknownVariableState {
-        variableValue = unknownIntegerValue
+    integerVariableState name = unknownVariableState {
+        -- $! can be empty before a background command has run.
+        variableValue = unknownIntegerValue { mayBeEmpty = not trackEmptiness || name == "!" }
     }
 
 
@@ -323,7 +331,8 @@ unknownFunctionValue = S.singleton FunctionUnknown
 data VariableValue = VariableValue {
     literalValue :: Maybe String, -- TODO: For debugging. Remove me.
     spaceStatus :: SpaceStatus,
-    numericalStatus :: NumericalStatus
+    numericalStatus :: NumericalStatus,
+    mayBeEmpty :: !Bool
 }
     deriving (Show, Eq, Ord, Generic, NFData)
 
@@ -352,7 +361,8 @@ unknownVariableState = VariableState {
 unknownVariableValue = VariableValue {
     literalValue = Nothing,
     spaceStatus = SpaceStatusDirty,
-    numericalStatus = NumericalStatusUnknown
+    numericalStatus = NumericalStatusUnknown,
+    mayBeEmpty = True
 }
 
 emptyVariableValue = unknownVariableValue {
@@ -374,7 +384,8 @@ mergeVariableState a b = VariableState {
 mergeVariableValue a b = VariableValue {
     literalValue = if literalValue a == literalValue b then literalValue a else Nothing,
     spaceStatus = mergeSpaceStatus (spaceStatus a) (spaceStatus b),
-    numericalStatus = mergeNumericalStatus (numericalStatus a) (numericalStatus b)
+    numericalStatus = mergeNumericalStatus (numericalStatus a) (numericalStatus b),
+    mayBeEmpty = mayBeEmpty a || mayBeEmpty b
 }
 
 mergeSpaceStatus a b =
@@ -435,6 +446,8 @@ data Ctx s = Ctx {
     cStack :: [StackEntry s],
     -- The input graph
     cGraph :: CFGraph,
+    -- Whether to retain emptiness information in stored values
+    cTrackEmptiness :: Bool,
     -- An incrementing counter to version maps
     cCounter :: STRef s Integer,
     -- A cache of input state dependencies to output effects
@@ -882,7 +895,7 @@ fulfillsDependencies ctx entry deps =
             else return False
 
 -- Create a brand new Ctx given a Control Flow Graph (CFG)
-newCtx g = do
+newCtx g trackEmptiness = do
     c <- newSTRef 1
     input <- newSTRef undefined
     output <- newSTRef undefined
@@ -899,7 +912,8 @@ newCtx g = do
         cEnableCache = enableCache,
         cStack = [],
         cInvocations = invocations,
-        cGraph = g
+        cGraph = g,
+        cTrackEmptiness = trackEmptiness
     }
 
 -- The next incrementing version for VersionedMaps
@@ -1173,14 +1187,16 @@ transferEffect ctx effect =
 
 
 -- Transfer the CFG's idea of a value into our VariableState
-cfValueToVariableValue ctx val =
-    case val of
+cfValueToVariableValue ctx val = do
+    value <- case val of
         CFValueArray -> return unknownVariableValue -- TODO: Track array status
         CFValueComputed _ parts -> foldM f emptyVariableValue parts
         CFValueInteger -> return unknownIntegerValue
         CFValueString -> return unknownVariableValue
+        CFValueNonEmptyString -> return $ unknownVariableValue { mayBeEmpty = False }
         CFValueUninitialized -> return emptyVariableValue
---        _ -> error $ "Unknown value: " ++ show val
+    -- A constant field keeps state equality and cache keys unchanged in other shells.
+    return $ value { mayBeEmpty = not (cTrackEmptiness ctx) || mayBeEmpty value }
   where
     f val part = do
         next <- computeValue ctx part
@@ -1195,9 +1211,11 @@ computeValue ctx part =
         CFStringVariable name -> variableStateToValue <$> readVariable ctx name
    where
     variableStateToValue state =
-        case () of
-            _ | all (CFVPInteger `S.member`) $ variableProperties state -> unknownIntegerValue
-            _ -> variableValue state
+        value { mayBeEmpty = not (cTrackEmptiness ctx && variableIsDefinitelyNonEmpty state) }
+      where
+        value
+            | all (CFVPInteger `S.member`) $ variableProperties state = unknownIntegerValue
+            | otherwise = variableValue state
 
 -- Append two VariableValues as if with z="$x$y"
 appendVariableValue :: VariableValue -> VariableValue -> VariableValue
@@ -1205,7 +1223,8 @@ appendVariableValue a b =
     unknownVariableValue {
         literalValue = liftM2 (++) (literalValue a) (literalValue b),
         spaceStatus = appendSpaceStatus (spaceStatus a) (spaceStatus b),
-        numericalStatus = appendNumericalStatus (numericalStatus a) (numericalStatus b)
+        numericalStatus = appendNumericalStatus (numericalStatus a) (numericalStatus b),
+        mayBeEmpty = mayBeEmpty a && mayBeEmpty b
     }
 
 appendSpaceStatus a b =
@@ -1227,13 +1246,15 @@ appendNumericalStatus a b =
 unknownIntegerValue = unknownVariableValue {
     literalValue = Nothing,
     spaceStatus = SpaceStatusClean,
-    numericalStatus = NumericalStatusDefinitely
+    numericalStatus = NumericalStatusDefinitely,
+    mayBeEmpty = False
 }
 
 literalToVariableValue str = unknownVariableValue {
     literalValue = Just str,
     spaceStatus = literalToSpaceStatus str,
-    numericalStatus = literalToNumericalStatus str
+    numericalStatus = literalToNumericalStatus str,
+    mayBeEmpty = null str
 }
 
 withoutChanges ctx f = do
@@ -1347,8 +1368,9 @@ analyzeControlFlow params t =
         runST $ f cfg entry exit
   where
     f cfg entry exit = do
-        let env = createEnvironmentState
-        ctx <- newCtx $ cfGraph cfg
+        let trackEmptiness = cfNativeZsh params
+        let env = createEnvironmentState trackEmptiness
+        ctx <- newCtx (cfGraph cfg) trackEmptiness
         -- Do a dataflow analysis starting on the root node
         exitState <- runRoot ctx env entry exit
 

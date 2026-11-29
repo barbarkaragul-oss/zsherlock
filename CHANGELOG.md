@@ -5,6 +5,10 @@
     line, which zsh then runs as a subshell command (adios-404's bug #23)
   - SC4002: `(( ))` used as a command argument, which is a glob in zsh, not
     arithmetic; the fix adds the `$` (adios-404's bug #31)
+- zsh: SC2086 (info) for an unquoted variable in `[ ]` that may be empty, which
+  zsh drops, so `[ $a != $b ]` fails when `$a` is empty (adios-404's bug #37).
+  The data-flow analysis now knows, in native zsh only, whether a value can be
+  empty. Written by Codex
 - `doc/checks/`: pages for zsherlock's own codes (SC1900, SC4001, SC4002). The
   terminal output and `--list-optional` link there for them instead of to
   ShellCheck's wiki, which has no such pages
@@ -17,6 +21,9 @@
   for warnings' meanings and for bash/sh problems
 
 ### Fixed
+- zsh: the data-flow analysis reads `integer` and `float` declarations, so
+  `n+=1` on such a variable is no longer reported as appending (SC2324); 17
+  false alarms fewer in zinit
 - The release job looks again for up to half a minute when a new draft
   release does not show in GitHub's list at once; the first run of v0.1.0
   stopped there

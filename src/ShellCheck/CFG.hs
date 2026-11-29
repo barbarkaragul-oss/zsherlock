@@ -144,6 +144,8 @@ data CFValue =
     | CFValueArray
     -- An arbitrary string value
     | CFValueString
+    -- A string with at least one character
+    | CFValueNonEmptyString
     -- An arbitrary integer
     | CFValueInteger
     -- Token 'Id' concatenates and assigns the given parts
@@ -163,7 +165,7 @@ data CFStringPart =
   deriving (Eq, Ord, Show, Generic, NFData)
 
 -- The properties of a variable
-data CFVariableProp = CFVPExport | CFVPArray | CFVPAssociative | CFVPInteger | CFVPReadonly
+data CFVariableProp = CFVPExport | CFVPArray | CFVPAssociative | CFVPInteger | CFVPReadonly | CFVPFloat
   deriving (Eq, Ord, Show, Generic, NFData)
 
 -- Options when generating CFG
@@ -172,6 +174,8 @@ data CFGParameters = CFGParameters {
     cfLastpipe :: Bool,
     -- Whether all elements in a pipeline count towards the exit status
     cfPipefail :: Bool,
+    -- Whether to use native zsh declaration and expansion rules
+    cfNativeZsh :: Bool,
     -- Treat 'source'd files as data-flow boundaries: don't inline their
     -- bodies into the CFG. Bounds memory when many inputs source a shared
     -- tree (each includer would otherwise re-analyze the whole tree).
@@ -750,7 +754,7 @@ build t = do
             linkRange inc cond
             return $ spanRange init end
 
-        T_ForIn id [name] words body -> forInHelper id name words body
+        T_ForIn id [name] words body -> forInHelper True id name words body
         -- zsh's `for key value in ...` assigns several variables per iteration
         T_ForIn id names words body -> forInMultipleHelper id names words body
 
@@ -877,7 +881,7 @@ build t = do
             body <- build cmd
             linkRange redir body
 
-        T_SelectIn id name words body -> forInHelper id name words body
+        T_SelectIn id name words body -> forInHelper False id name words body
 
         T_SimpleCommand id vars [] -> do
             -- Vars can also be empty, as in the command "> foo"
@@ -960,13 +964,19 @@ build t = do
         linkRange body assignments
         return $ spanRange entry exit
 
-    forInHelper id name words body = do
+    forInHelper ordinaryFor id name words body = do
         entry <- newStructuralNode
         expansion <- sequentially words
         assignmentChoice <- newStructuralNode
+        nativeZsh <- asks $ cfNativeZsh . cfParameters
+        -- Native zsh drops empty results of bare, unquoted expansions.
+        let splitValue
+                | ordinaryFor && nativeZsh && not (null words) && all isBareVariable words =
+                    CFValueNonEmptyString
+                | otherwise = CFValueString
         assignments <-
             if null words || any willSplit words
-            then (:[]) <$> (newNodeRange $ applySingle $ IdTagged id $ CFWriteVariable name CFValueString)
+            then (:[]) <$> (newNodeRange $ applySingle $ IdTagged id $ CFWriteVariable name splitValue)
             else mapM (\t -> newNodeRange $ applySingle $ IdTagged id $ CFWriteVariable name $ CFValueComputed (getId t) $ tokenToParts t) words
         body <- sequentially body
         exit <- newStructuralNode
@@ -978,6 +988,10 @@ build t = do
         -- Backward edge
         linkRange body assignmentChoice
         return $ spanRange entry exit
+
+    isBareVariable (T_NormalWord _ [part]) =
+        maybe False isVariableName $ getUnmodifiedParameterExpansion part
+    isBareVariable _ = False
 
     whileHelper id cond body = do
         condRange <- asCondition $ sequentially cond
@@ -991,16 +1005,19 @@ build t = do
 
 handleCommand cmd vars args literalCmd = do
     -- TODO: Handle assignments in declaring commands
+    nativeZsh <- asks $ cfNativeZsh . cfParameters
 
     case literalCmd of
         Just "exit" -> regularExpansion vars (NE.toList args) $ handleExit
         Just "return" -> regularExpansion vars (NE.toList args) $ handleReturn
         Just "unset" -> regularExpansionWithStatus vars args $ handleUnset args
 
-        Just "declare" -> handleDeclare args
-        Just "local" -> handleDeclare args
-        Just "typeset" -> handleDeclare args
-        Just "readonly" -> handleDeclare args
+        Just "declare" -> handleDeclare nativeZsh args
+        Just "local" -> handleDeclare nativeZsh args
+        Just "typeset" -> handleDeclare nativeZsh args
+        Just "readonly" -> handleDeclare nativeZsh args
+        Just "integer" | nativeZsh -> handleDeclare nativeZsh args
+        Just "float" | nativeZsh -> handleDeclare nativeZsh args
 
         Just "printf" -> regularExpansionWithStatus vars args $ handlePrintf args
         Just "wait" -> regularExpansionWithStatus vars args $ handleWait args
@@ -1072,7 +1089,7 @@ handleCommand cmd vars args literalCmd = do
 
     variableAssignRegex = mkRegex "^([_a-zA-Z][_a-zA-Z0-9]*)="
 
-    handleDeclare (cmd NE.:| args) = do
+    handleDeclare nativeZsh (cmd NE.:| args) = do
         isFunc <- asks cfIsFunction
         -- This is a bit of a kludge: we don't have great support for things like
         -- 'declare -i x=$x' so do one round with declare x=$x, followed by declare -i x
@@ -1087,8 +1104,10 @@ handleCommand cmd vars args literalCmd = do
         opts = map fst $ getGenericOpts args
         array = "a" `elem` opts || associative
         associative = "A" `elem` opts
-        integer = "i" `elem` opts
-        func = "f" `elem` opts || "F" `elem` opts
+        integer = (not nativeZsh || isNumericDeclaration) && (literalCmd == Just "integer" || "i" `elem` opts)
+        floating = nativeZsh && isNumericDeclaration && (literalCmd == Just "float" || any (`elem` opts) ["E", "F"])
+        isNumericDeclaration = not func && "p" `notElem` opts
+        func = "f" `elem` opts || not nativeZsh && "F" `elem` opts
         global = "g" `elem` opts
         export = "x" `elem` opts
         -- 'readonly' is like 'declare -r', except it doesn't make variables local
@@ -1109,6 +1128,7 @@ handleCommand cmd vars args literalCmd = do
         addedProps = S.fromList $ concat $ [
             [ CFVPArray | array ],
             [ CFVPInteger | integer ],
+            [ CFVPFloat | floating ],
             [ CFVPExport | export ],
             [ CFVPAssociative | associative ],
             -- 'readonly -f' and 'declare -rf' apply to functions, not variables
@@ -1117,16 +1137,19 @@ handleCommand cmd vars args literalCmd = do
 
         removedProps = S.fromList $ concat $ [
             -- Array property can't be unset
-            [ CFVPInteger | 'i' `elem` unsetOptions ],
+            [ CFVPInteger | 'i' `elem` unsetOptions || floating ],
+            [ CFVPFloat | nativeZsh && (integer || any (`elem` unsetOptions) "EF") ],
             [ CFVPExport | 'e' `elem` unsetOptions ]
           ]
+
+        propsToUnset = if nativeZsh then removedProps else addedProps
 
         toEffects isFunc (T_Assignment id mode var idx t) =
             let
                 pre = idx ++ [t]
                 val = [ IdTagged id $ (writer isFunc) var $ CFValueComputed (getId t) $ [ CFStringVariable var | mode == Append ] ++ tokenToParts t ]
                 added = [ IdTagged id $ CFSetProps (scope isFunc) var addedProps | not $ S.null addedProps ]
-                removed = [ IdTagged id $ CFUnsetProps (scope isFunc) var addedProps | not $ S.null removedProps ]
+                removed = [ IdTagged id $ CFUnsetProps (scope isFunc) var propsToUnset | not $ S.null removedProps ]
             in
                 (pre, val, added, removed)
 
