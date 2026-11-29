@@ -13,14 +13,17 @@ the "Git" section below) and on adios-404's zsh branch.
   parameters and deferred code in single quotes
 - `zsh-eval/`: one command that measures parsing, warnings, bash/sh output
   against upstream, `zsh -n` on zsh's own tests, and speed side by side
-- `zsh-eval/adios404.py`: the same measures on adios-404's pinned corpus, with
-  their list of 46 real bugs and their hand labels
+- `zsh-eval/adios404.py`: parse stops and comments on adios-404's pinned corpus
+  next to their published numbers, their 46 real bugs, their hand labels, and
+  with `--syntax` their syntax snippets and their split of zsh's own tests
+- Release builds: a `v*` tag builds and tests everything and drafts a GitHub
+  release with archives for 7 platforms, which is then published by hand
 
 ### Changed
 - The program is called `zsherlock`. `--version` names it, and its `version:`
   line keeps the ShellCheck version so that editor plugins keep working
-- About 40% less time than ShellCheck on bash/sh scripts, with the same
-  output: the data-flow states are computed only when a check asks for them,
+- About 40% less time than ShellCheck on bash/sh scripts, and the speed-ups do
+  not change the output: the data-flow states are computed only when a check asks for them,
   the "did you mean" hint of SC2153/SC2154 skips names that cannot match, the
   runtime clock is off, and GHC specialises the library for the program
 

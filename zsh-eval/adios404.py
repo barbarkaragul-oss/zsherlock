@@ -5,41 +5,54 @@ adios-404's repository (https://github.com/adios-404/shellcheck-zsh-corpus) pins
 to a commit, lists every file with its SHA-256, and holds their list of 46 real bugs
 (BUGS.md, handcheck/bugs.tsv), their hand labels for a sample of their branch's warnings,
 their syntax snippets and their published numbers. This script reads that repository as
-data; none of its code runs.
+data; none of its code runs. The top-level README quotes it at commit 0a839f0.
 
-Usage: zsh-eval/adios404.py CORPUS_REPO WORKDIR ZSHERLOCK [--syntax]
-  CORPUS_REPO  a clone of their repository (the top-level README quotes commit 0a839f0)
-  WORKDIR      sources go to WORKDIR/src/{main,heldout}/NAME, the layout their
-               scripts/fetch.sh uses, and output to WORKDIR/out
+Usage: zsh-eval/adios404.py CORPUS_REPO WORKDIR ZSHERLOCK [--syntax] [--overlap ZSH_EVAL_WORK]
+  CORPUS_REPO  a clone of their repository
+  WORKDIR      a folder for this script only. The sources go to WORKDIR/src/{main,heldout}/NAME
+               (the layout of their scripts/fetch.sh), the output to WORKDIR/out. Nothing is
+               ever deleted: a source folder at another commit, or with local changes, stops it.
   ZSHERLOCK    the binary to measure
   --syntax     also their 206 syntax snippets and zsh's own tests, both judged by zsh -n
                (needs zsh 5.9 on PATH)
+  --overlap W  also count how many of their files are in zsherlock's own corpora
+               (W is the WORK folder of zsh-eval/run.sh, with zsh-main.list and zsh-holdout.list)
 
-It fetches each source at its pinned commit (skipped when it is already there), checks every
-file's SHA-256, and runs ZSHERLOCK --norc -s zsh -f json1 --files-from LIST over each list
-from its source folder, the way their scripts/run.py runs their branch. Then it prints:
-  - files that stop parsing (SC1070, SC1072, SC1088 or SC1089, as their summarize.py counts
-    them) and warnings, next to their published numbers for their branch and for ShellCheck
-    with -s bash;
-  - for each of the 46 bugs, whether zsherlock gives the warning code they list on the lines
-    BUGS.md names;
-  - which of their hand-labelled branch warnings zsherlock still gives (same file, line and
-    code), by their label.
+What it prints:
+  - files that stop parsing (a comment SC1070, SC1072, SC1088 or SC1089, as their summarize.py
+    counts them) and comments of all levels, next to their published numbers for their branch
+    and for ShellCheck forced to bash;
+  - for each of the 46 bugs, whether zsherlock gives the code their bugs.tsv lists, with the
+    comment's first line on a line BUGS.md names, and for each miss BUGS.md's own reason;
+  - which of their hand-labelled branch warnings zsherlock still gives (same file, line,
+    column and code), by their label.
+Each run is ZSHERLOCK --norc -s zsh -f json1 --files-from LIST from the list's source folder,
+the way their scripts/run.py runs their branch, with SHELLCHECK_OPTS removed from the
+environment. Exit status 0 means the measurement finished, whatever the numbers are.
 """
 import collections
 import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
+EXPECTED_CORPUS = "0a839f04125e28052b762888fb0e1e1a922a2c38"
 LISTS = ("main", "heldout")
 STOP = {1070, 1072, 1088, 1089}
 LABELS = ("bug", "minor", "fp-zsh", "fp-bash")
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+URL = re.compile(r"https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\Z")
+COMMIT = re.compile(r"[0-9a-f]{40}\Z")
+# A user's SHELLCHECK_OPTS (for example -e SC2034) would change the counts.
+ENV = {k: v for k, v in os.environ.items() if k != "SHELLCHECK_OPTS"}
+
+
+def die(message):
+    sys.exit(f"adios404.py: {message}")
 
 
 def read_tsv(path):
@@ -49,54 +62,99 @@ def read_tsv(path):
 
 
 def git(*args):
-    return subprocess.run(["git", *args], check=True, stdin=subprocess.DEVNULL,
+    return subprocess.run(["git", *args], check=True, stdin=subprocess.DEVNULL, env=ENV,
                           capture_output=True, text=True).stdout.strip()
 
 
-def fetch(repo, work):
+def norm(path):
+    return path[2:] if path.startswith("./") else path
+
+
+def inside(root, rel):
+    """root/rel, refusing absolute paths, '..' and anything that resolves outside root."""
+    if os.path.isabs(rel) or ".." in rel.split("/"):
+        die(f"unsafe path in the corpus lists: {rel}")
+    full = os.path.join(root, rel)
+    real_root = os.path.realpath(root)
+    if os.path.commonpath([os.path.realpath(full), real_root]) != real_root:
+        die(f"path leads outside its folder: {rel}")
+    return full
+
+
+def file_list(repo, lst):
+    """The list as zsherlock reads it (blank and '#' lines skipped), checked against the
+    .sha256 list: the same paths, each once."""
+    with open(os.path.join(repo, "manifest", lst + ".txt"), encoding="utf-8") as f:
+        paths = [line.strip() for line in f if line.strip() and not line.strip().startswith("#")]
+    hashes = {}
+    with open(os.path.join(repo, "manifest", lst + ".sha256"), encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                want, path = line.rstrip("\n").split("  ", 1)
+                if path in hashes:
+                    die(f"{lst}.sha256 lists {path} twice")
+                hashes[path] = want
+    if len(set(paths)) != len(paths):
+        die(f"{lst}.txt lists a file twice")
+    if set(paths) != set(hashes):
+        die(f"{lst}.txt and {lst}.sha256 list different files")
+    return paths, hashes
+
+
+def fetch(repo, work, lists):
     for r in read_tsv(os.path.join(repo, "manifest", "sources.tsv")):
         if r["set"] not in LISTS:
             continue
+        if not (NAME.match(r["dir"]) and URL.match(r["url"]) and COMMIT.match(r["commit"])):
+            die(f"unexpected row in sources.tsv: {r}")
         dest = os.path.join(work, "src", r["set"], r["dir"])
-        if os.path.isdir(os.path.join(dest, ".git")) and git("-C", dest, "rev-parse", "HEAD") == r["commit"]:
+        if os.path.lexists(dest):
+            if not os.path.isdir(os.path.join(dest, ".git")) or git("-C", dest, "rev-parse", "HEAD") != r["commit"]:
+                die(f"{dest} exists but is not a checkout of {r['commit']}; move it away or use another WORKDIR")
+            if git("-C", dest, "status", "--porcelain", "--untracked-files=no"):
+                die(f"{dest} has local changes")
             continue
-        shutil.rmtree(dest, ignore_errors=True)
-        os.makedirs(dest)
-        git("init", "-q", dest)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        # Fetch into a new folder next to it, and move it into place only when complete.
+        tmp = tempfile.mkdtemp(prefix=f".fetch-{r['dir']}-", dir=os.path.dirname(dest))
+        git("init", "-q", "--template=", tmp)
         # GitHub serves any commit by its full hash, so only that commit is fetched.
-        git("-C", dest, "fetch", "-q", "--depth", "1", r["url"], r["commit"])
-        git("-C", dest, "-c", "advice.detachedHead=false", "checkout", "-q", "--detach", "FETCH_HEAD")
+        git("-C", tmp, "fetch", "-q", "--depth", "1", r["url"], r["commit"])
+        git("-C", tmp, "-c", "advice.detachedHead=false", "checkout", "-q", "--detach", "FETCH_HEAD")
+        if git("-C", tmp, "rev-parse", "HEAD") != r["commit"]:
+            die(f"{r['url']} did not give {r['commit']}")
+        os.rename(tmp, dest)
         print(f"fetched {r['set']}/{r['dir']} at {r['commit'][:12]}")
-    bad = total = 0
+    total = 0
     for lst in LISTS:
-        with open(os.path.join(repo, "manifest", lst + ".sha256")) as f:
-            for line in f:
-                want, path = line.rstrip("\n").split("  ", 1)
-                total += 1
-                try:
-                    with open(os.path.join(work, "src", lst, path), "rb") as g:
-                        ok = hashlib.sha256(g.read()).hexdigest() == want
-                except OSError:
-                    ok = False
-                if not ok:
-                    bad += 1
-                    print(f"  missing or changed: {lst}/{path}")
-    print(f"{total - bad} of {total} files have the listed SHA-256")
-    if bad:
-        sys.exit(1)
+        root = os.path.join(work, "src", lst)
+        for path, want in lists[lst][1].items():
+            with open(inside(root, path), "rb") as g:
+                if hashlib.sha256(g.read()).hexdigest() != want:
+                    die(f"{lst}/{path} does not have the listed SHA-256")
+            total += 1
+    print(f"{total} of {total} files have the listed SHA-256")
 
 
-def run(repo, work, binary):
-    os.makedirs(os.path.join(work, "out"), exist_ok=True)
+def run(repo, work, binary, lists):
+    out_dir = os.path.join(work, "out")
+    os.makedirs(out_dir, exist_ok=True)
     for lst in LISTS:
-        out = os.path.join(work, "out", lst + ".json")
         cmd = [binary, "--norc", "-s", "zsh", "-f", "json1",
                "--files-from", os.path.join(repo, "manifest", lst + ".txt")]
-        with open(out + ".tmp", "wb") as f:
-            p = subprocess.run(cmd, cwd=os.path.join(work, "src", lst), stdout=f, stderr=subprocess.PIPE)
+        with tempfile.NamedTemporaryFile(dir=out_dir, prefix=lst + ".", suffix=".tmp", delete=False) as f:
+            p = subprocess.run(cmd, cwd=os.path.join(work, "src", lst), stdout=f, stderr=subprocess.PIPE,
+                               stdin=subprocess.DEVNULL, env=ENV, timeout=4 * 3600)
         if p.returncode not in (0, 1):
-            sys.exit(f"{lst}: exit {p.returncode}: {p.stderr.decode(errors='replace')[:500]}")
-        os.replace(out + ".tmp", out)
+            os.unlink(f.name)
+            die(f"{lst}: exit {p.returncode}: {p.stderr.decode(errors='replace')[:500]}")
+        with open(f.name) as g:
+            comments = json.load(g)["comments"]
+        listed = set(lists[lst][0])
+        strays = {c["file"] for c in comments} - listed
+        if strays:
+            die(f"{lst}: comments for files that are not in the list: {sorted(strays)[:5]}")
+        os.replace(f.name, os.path.join(out_dir, lst + ".json"))
 
 
 def load(work, lst):
@@ -104,102 +162,129 @@ def load(work, lst):
         return json.load(f)["comments"]
 
 
-def numbers(repo, work):
+def numbers(repo, work, lists):
     with open(os.path.join(repo, "results", "numbers.json")) as f:
         theirs = json.load(f)["zsh"]
-    print(f"\n{'':10} {'run':22} {'files':>6} {'stops':>6} {'warnings':>9}")
+    print(f"\n{'':10} {'run':22} {'files':>6} {'stops':>6} {'comments':>9}")
     total = collections.Counter()
     for lst in LISTS:
-        with open(os.path.join(repo, "manifest", lst + ".txt")) as f:
-            files = sum(1 for line in f if line.strip())
         cs = load(work, lst)
-        rows = [("zsherlock -s zsh", files, len({c["file"] for c in cs if c["code"] in STOP}), len(cs))]
+        rows = [("zsherlock -s zsh", len(lists[lst][0]),
+                 len({c["file"] for c in cs if c["code"] in STOP}), len(cs))]
         for name in ("branch zsh", "master bash"):
             t = theirs[lst][name]
             rows.append((f"their {name}", t["files"], t["stops_parsing"], t["comments"]))
-        for name, n, stops, warnings in rows:
-            print(f"{lst:10} {name:22} {n:6} {stops:6} {warnings:9}")
+        for name, n, stops, comments in rows:
+            print(f"{lst:10} {name:22} {n:6} {stops:6} {comments:9}")
             total[name, "files"] += n
             total[name, "stops"] += stops
-            total[name, "warnings"] += warnings
+            total[name, "comments"] += comments
     for name in ("zsherlock -s zsh", "their branch zsh", "their master bash"):
         print(f"{'both':10} {name:22} {total[name, 'files']:6} {total[name, 'stops']:6} "
-              f"{total[name, 'warnings']:9}")
+              f"{total[name, 'comments']:9}")
 
 
-SPEC = re.compile(r"^\| (\d+) \| `[^`:]+:([0-9][0-9,\- ]*)` \|")
-
-
-def bug_lines(repo):
-    """BUGS.md: bug number -> the line ranges its File:line column names."""
-    out = {}
+def bugs_md(repo):
+    """BUGS.md rows: number -> (path, line ranges, the Branch column)."""
+    rows = {}
     with open(os.path.join(repo, "BUGS.md"), encoding="utf-8") as f:
         for line in f:
-            m = SPEC.match(line)
-            if m:
-                out[int(m.group(1))] = [(int(a), int(b or a)) for a, _, b in
-                                        (p.partition("-") for p in m.group(2).replace(" ", "").split(","))]
-    return out
+            cells = [c.strip() for c in re.split(r"(?<!\\)\|", line.rstrip("\n"))]
+            if len(cells) < 7 or not cells[1].isdigit():
+                continue
+            m = re.fullmatch(r"`([^`:]+):([0-9][0-9,\- ]*)`", cells[2])
+            if not m:
+                die(f"cannot read BUGS.md row {cells[1]}")
+            n = int(cells[1])
+            if n in rows:
+                die(f"BUGS.md has row {n} twice")
+            spans = []
+            for part in m.group(2).replace(" ", "").split(","):
+                a, _, b = part.partition("-")
+                spans.append((int(a), int(b or a)))
+            rows[n] = (m.group(1), spans, cells[4])
+    return rows
 
 
 def bugs(repo, work):
-    spans = bug_lines(repo)
+    md = bugs_md(repo)
+    tsv = read_tsv(os.path.join(repo, "handcheck", "bugs.tsv"))
+    if sorted(md) != sorted(int(r["n"]) for r in tsv) or len(tsv) != len(md):
+        die("BUGS.md and handcheck/bugs.tsv do not list the same bugs")
     by_file = collections.defaultdict(list)
     for lst in LISTS:
         for c in load(work, lst):
-            by_file[lst, c["file"]].append(c)
-    rows = read_tsv(os.path.join(repo, "handcheck", "bugs.tsv"))
-    print(f"\nthe {len(rows)} bugs ({len(spans)} rows in BUGS.md): their code on the bug's lines?")
-    ours = 0
-    for r in rows:
-        n = int(r["n"])
-        lines = spans.get(n, [(int(r["line"]), int(r["line"]))])
-        near = [c for c in by_file[r["set"], r["file"]]
-                if any(c["line"] <= b and a <= c["endLine"] for a, b in lines)]
+            by_file[lst, norm(c["file"])].append(c)
+    print(f"\nthe {len(tsv)} bugs: does zsherlock give the code bugs.tsv lists, starting on a line BUGS.md names?")
+    hits, reasons = 0, collections.Counter()
+    for r in tsv:
+        n, line = int(r["n"]), int(r["line"])
+        path, spans, reason = md[n]
+        if not norm(r["file"]).endswith("/" + path) or not any(a <= line <= b for a, b in spans):
+            die(f"bug {n}: bugs.tsv and BUGS.md disagree on the file or the line")
+        near = [c for c in by_file[r["set"], norm(r["file"])] if any(a <= c["line"] <= b for a, b in spans)]
         hit = r["code"] != "-" and any(f"SC{c['code']}" == r["code"] for c in near)
-        ours += hit
-        found = ",".join(sorted({f"SC{c['code']}@{c['line']}" for c in near})) or "-"
-        print(f"  {n:2} {'yes' if hit else ' - '}  (theirs: {r['branch']:4}) {r['code']:7} "
-              f"{r['file']}:{r['line']}  zsherlock: {found}")
-    print(f"zsherlock points at {ours} of {len(rows)}; their bugs.tsv: their branch "
-          f"{sum(r['branch'] == 'yes' for r in rows)}, ShellCheck -s bash "
-          f"{sum(r['master'] == 'same warning' for r in rows)}")
+        hits += hit
+        found = ",".join(f"SC{code}@{at}" for at, code in sorted({(c["line"], c["code"]) for c in near})) or "-"
+        print(f"  {n:2} {'yes' if hit else ' - '}  (their branch: {r['branch']:4}) {r['code']:7} "
+              f"{r['file']}:{line}  zsherlock: {found}")
+        if not hit:
+            reasons[reason] += 1
+    print(f"zsherlock points at {hits} of {len(tsv)}; their bugs.tsv: their branch "
+          f"{sum(r['branch'] == 'yes' for r in tsv)}, ShellCheck -s bash {sum(r['master'] == 'same warning' for r in tsv)}")
+    for reason, count in reasons.most_common():
+        print(f"  missed {count}, BUGS.md says for their branch: {reason}")
 
 
 def labels(repo, work):
     hc = os.path.join(repo, "handcheck")
-    label = {r["id"]: r["label"] for r in read_tsv(os.path.join(hc, "labels-branch.tsv"))}
     sample = read_tsv(os.path.join(hc, "sample-branch.tsv"))
-    given = {(c["file"], c["line"], c["code"]) for c in load(work, "heldout")}
+    label_rows = read_tsv(os.path.join(hc, "labels-branch.tsv"))
+    label = {r["id"]: r["label"] for r in label_rows}
+    if len(label) != len(label_rows) or len({r["id"] for r in sample}) != len(sample):
+        die("an id appears twice in the sample or in the labels")
+    if set(label) != {r["id"] for r in sample} or set(label.values()) - set(LABELS):
+        die("the labels do not match the sample")
+    exact, same_line = set(), set()
+    for c in load(work, "heldout"):
+        exact.add((norm(c["file"]), c["line"], c["column"], c["code"]))
+        same_line.add((norm(c["file"]), c["line"], c["code"]))
     raw = {k: collections.Counter() for k in LABELS}
     for r in sample:
-        kept = (r["file"], int(r["line"]), int(r["code"][2:])) in given
-        raw[label[r["id"]]][kept] += 1
-    print(f"\ntheir {len(sample)} hand-labelled warnings of their branch: does zsherlock still give each?")
+        key = (norm(r["file"]), int(r["line"]), int(r["code"][2:]))
+        given = (key[0], key[1], int(r["column"]), key[2]) in exact
+        raw[label[r["id"]]][given] += 1
+        raw[label[r["id"]]]["other column"] += not given and key in same_line
+    print(f"\ntheir {len(sample)} hand-labelled warnings of their branch: does zsherlock still give each "
+          "(same file, line, column and code)?")
     for k in LABELS:
         print(f"  {k:8} {raw[k][True] + raw[k][False]:4}   still given {raw[k][True]:4}, "
-              f"no longer given {raw[k][False]:4}")
+              f"no longer given {raw[k][False]:4} (of which the same code on the same line "
+              f"at another column: {raw[k]['other column']})")
 
 
 def judge(binary, code):
-    """zsh -n's verdict on some code, and zsherlock's error-level SC1xxx comments on it."""
+    """zsh -n's verdict on some code (valid, invalid or timeout), and zsherlock's (accepts,
+    rejects or timeout). zsherlock rejects code when it gives an error-level SC1xxx comment."""
     with tempfile.NamedTemporaryFile("wb", suffix=".zsh", delete=False) as t:
         t.write(code)
     try:
         try:
-            zsh_ok = subprocess.run(["zsh", "-f", "-n", t.name], capture_output=True,
-                                    timeout=20).returncode == 0
+            ok = subprocess.run(["zsh", "-f", "-n", t.name], capture_output=True, stdin=subprocess.DEVNULL,
+                                timeout=20).returncode == 0
+            zsh = "valid" if ok else "invalid"
         except subprocess.TimeoutExpired:
-            zsh_ok = False
+            zsh = "timeout"
         try:
-            s = subprocess.run([binary, "--norc", "-s", "zsh", "-f", "json1", t.name],
-                               capture_output=True, timeout=60)
+            s = subprocess.run([binary, "--norc", "-s", "zsh", "-f", "json1", t.name], capture_output=True,
+                               stdin=subprocess.DEVNULL, env=ENV, timeout=60)
         except subprocess.TimeoutExpired:
-            return zsh_ok, True
+            return zsh, "timeout"
         if s.returncode not in (0, 1):
             raise RuntimeError(f"zsherlock failed ({s.returncode}): {s.stderr[:300]!r}")
-        return zsh_ok, any(c["level"] == "error" and 1000 <= c["code"] < 2000
-                           for c in json.loads(s.stdout)["comments"])
+        errors = any(c["level"] == "error" and 1000 <= c["code"] < 2000
+                     for c in json.loads(s.stdout)["comments"])
+        return zsh, "rejects" if errors else "accepts"
     finally:
         os.unlink(t.name)
 
@@ -213,15 +298,25 @@ def snippets(repo, binary):
                 cases.append((m.group(1), m.group(2), []))
             elif cases:
                 cases[-1][2].append(line)
-    passed = 0
+    # Each "### valid|invalid: NAME" header starts a case. A name used twice is reported, not
+    # merged: their snippets.py counts every case (206 at commit 0a839f0).
+    names = collections.Counter(name for _, name, _ in cases)
+    twice = sorted(name for name, count in names.items() if count > 1)
+    if twice:
+        print(f"  note: names used by more than one of the {len(cases)} snippets: {', '.join(twice)}")
+    results = collections.Counter()
     for label, name, body in cases:
-        zsh_ok, rejected = judge(binary, "".join(body).encode("utf-8"))
-        if (zsh_ok == (label == "valid")) and (rejected == (label == "invalid")):
-            passed += 1
+        zsh, ours = judge(binary, "".join(body).encode("utf-8"))
+        if "timeout" in (zsh, ours):
+            results["timeout"] += 1
+            print(f"  timed out: {name} (zsh {zsh}, zsherlock {ours})")
+        elif zsh == label and ours == ("accepts" if label == "valid" else "rejects"):
+            results["pass"] += 1
         else:
-            print(f"  fails: {label} {name} (zsh -n {'accepts' if zsh_ok else 'rejects'}, "
-                  f"zsherlock {'rejects' if rejected else 'accepts'})")
-    print(f"\nsyntax snippets: {passed} of {len(cases)} pass")
+            results["fail"] += 1
+            print(f"  fails: {label} {name} (zsh -n says {zsh}, zsherlock {ours})")
+    print(f"\nsyntax snippets: {results['pass']} of {len(cases)} pass "
+          f"({results['fail']} fail, {results['timeout']} timed out)")
 
 
 SECTIONS = (b"%prep", b"%test", b"%clean")
@@ -229,7 +324,8 @@ SECTIONS = (b"%prep", b"%test", b"%clean")
 
 def ztst_blocks(path):
     """Blocks as in their 26 Nov run: a run of indented lines in %prep, %test or %clean, blank
-    lines inside it kept, comment lines skipped; any other line ends it."""
+    lines inside it kept, comment lines skipped, any other line ends it; trailing whitespace of
+    the block is dropped, as their run did."""
     with open(path, "rb") as f:
         lines = f.read().split(b"\n")
     blocks, code, start, section = [], [], None, None
@@ -259,29 +355,93 @@ def ztst_blocks(path):
 
 
 def ztst(work, binary):
-    test_dir = os.path.join(work, "src", "heldout", "zsh-src", "Test")
-    items = [code for fn in sorted(os.listdir(test_dir)) if fn.endswith(".ztst")
-             for _, code in ztst_blocks(os.path.join(test_dir, fn))]
+    zsh_src = os.path.join(work, "src", "heldout", "zsh-src")
+    # Only the test files of the pinned commit, never a file added next to them.
+    names = sorted(n for n in git("-C", zsh_src, "ls-files", "--", "Test/*.ztst").split("\n") if n)
+    if not names:
+        die("no Test/*.ztst files in the zsh checkout")
+    items = [code for name in names for _, code in ztst_blocks(inside(zsh_src, name))]
     with ThreadPoolExecutor(max_workers=4) as ex:
         results = list(ex.map(lambda code: judge(binary, code), items))
-    agree = sum(zsh_ok != rejected for zsh_ok, rejected in results)
-    print(f"zsh's own tests: {agree} of {len(results)} blocks agree with zsh -n "
-          f"({sum(z and r for z, r in results)} errors on blocks zsh accepts, "
-          f"{sum(not z and not r for z, r in results)} accepted blocks zsh rejects)")
+    counted = [(z, o) for z, o in results if "timeout" not in (z, o)]
+    agree = sum((z == "valid") == (o == "accepts") for z, o in counted)
+    print(f"zsh's own tests, {len(names)} files, {len(results)} blocks: {agree} agree with zsh -n "
+          f"({sum(z == 'valid' and o == 'rejects' for z, o in counted)} errors on blocks zsh accepts, "
+          f"{sum(z == 'invalid' and o == 'accepts' for z, o in counted)} accepted blocks zsh rejects, "
+          f"{len(results) - len(counted)} timed out)")
+
+
+def overlap(repo, zsh_eval_work, lists):
+    """How many of their listed files are also in zsherlock's corpora, matched by repository URL."""
+    ours = {}
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "corpus.lock")) as f:
+        for line in f:
+            if line.strip() and not line.startswith("#"):
+                group, name, url, commit = line.split()
+                ours[url] = (group, name, commit)
+    listed = {}
+    for group in ("zsh-main", "zsh-holdout"):
+        with open(os.path.join(zsh_eval_work, group + ".list")) as f:
+            paths = (norm(line.strip()) for line in f if line.strip())
+            listed[group] = {p[len(group) + 1:] if p.startswith(group + "/") else p for p in paths}
+    total = collections.Counter()
+    print("\nadios-404's files that are also in zsherlock's corpora:")
+    for r in read_tsv(os.path.join(repo, "manifest", "sources.tsv")):
+        if r["set"] not in LISTS:
+            continue
+        paths = lists[r["set"]][0]
+        mine = [norm(p)[len(r["dir"]) + 1:] for p in paths if norm(p).startswith(r["dir"] + "/")]
+        if r["url"] not in ours:
+            print(f"  {r['dir']:24} {len(mine):5} files, none in zsherlock's corpora")
+            total["none"] += len(mine)
+            continue
+        group, name, commit = ours[r["url"]]
+        n = sum(f"{name}/{p}" in listed[group] for p in mine)
+        when = "same commit" if commit == r["commit"] else "another commit"
+        print(f"  {r['dir']:24} {len(mine):5} files, {n:5} in zsherlock's {group} ({when})")
+        total[group, when] += n
+        total["none"] += len(mine) - n
+    print(f"  in zsherlock's main corpus: {total['zsh-main', 'same commit']} at the same commit, "
+          f"{total['zsh-main', 'another commit']} at another; in its holdout: "
+          f"{total['zsh-holdout', 'same commit'] + total['zsh-holdout', 'another commit']}; "
+          f"in neither: {total['none']}")
 
 
 def main():
-    args = [a for a in sys.argv[1:] if a != "--syntax"]
+    args = sys.argv[1:]
+    syntax = "--syntax" in args
+    args = [a for a in args if a != "--syntax"]
+    zsh_eval_work = None
+    if "--overlap" in args:
+        i = args.index("--overlap")
+        if i + 1 >= len(args):
+            sys.exit(__doc__)
+        zsh_eval_work = os.path.abspath(args.pop(i + 1))
+        args.pop(i)
     if len(args) != 3:
         sys.exit(__doc__)
     # Absolute paths: each list runs from its own source folder.
     repo, work, binary = (os.path.abspath(a) for a in args)
-    fetch(repo, work)
-    run(repo, work, binary)
-    numbers(repo, work)
+    head = git("-C", repo, "rev-parse", "HEAD")
+    with open(binary, "rb") as f:
+        binary_sha = hashlib.sha256(f.read()).hexdigest()
+    version = subprocess.run([binary, "--version"], capture_output=True, text=True, env=ENV,
+                             stdin=subprocess.DEVNULL).stdout.split("\n")[0]
+    print(f"corpus repository at {head}" + ("" if head == EXPECTED_CORPUS else
+          f" (the README's numbers are for {EXPECTED_CORPUS[:7]})"))
+    print(f"binary {binary}: {version}, sha256 {binary_sha}")
+    lists = {lst: file_list(repo, lst) for lst in LISTS}
+    fetch(repo, work, lists)
+    run(repo, work, binary, lists)
+    numbers(repo, work, lists)
     bugs(repo, work)
     labels(repo, work)
-    if "--syntax" in sys.argv[1:]:
+    if zsh_eval_work:
+        overlap(repo, zsh_eval_work, lists)
+    if syntax:
+        zsh_version = subprocess.run(["zsh", "--version"], capture_output=True, text=True).stdout.strip()
+        print(f"\n{zsh_version}" + ("" if zsh_version.startswith("zsh 5.9 ") else
+                                    " (their labels were made with zsh 5.9)"))
         snippets(repo, binary)
         ztst(work, binary)
 

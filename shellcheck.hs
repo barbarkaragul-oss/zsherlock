@@ -440,7 +440,7 @@ parseOption flag options =
             let unknown = filter (\name -> name /= "all" && name `notElem` supported) checks
             unless (null unknown) $ do
                 printErr $ "Unrecognized optional checks: " ++ intercalate ", " unknown
-                printErr "Supported checks: see `shellcheck --list-optional` (or 'all')"
+                printErr "Supported checks: see `zsherlock --list-optional` (or 'all')"
                 throwError SupportFailure
             let cs = checkSpec options
             return options {
@@ -790,16 +790,16 @@ verifyFiles files =
         throwError SyntaxFailure
 
 -- zsherlock's own version. The "version:" line keeps the version of ShellCheck that
--- this is built on, because editor plugins read that line to decide which ShellCheck
--- features they can use.
+-- this is built on, and stays the second line as in ShellCheck, because editor plugins
+-- read it to decide which ShellCheck features they can use.
 zsherlockVersion = "0.1.0"
 
 printVersion = do
     putStrLn $ "zsherlock " ++ zsherlockVersion ++ " - shell script analysis tool with zsh support"
-    putStrLn   "an unofficial fork of ShellCheck, not affiliated with the ShellCheck project"
     putStrLn $ "version: " ++ shellcheckVersion
     putStrLn   "license: GNU General Public License, version 3"
     putStrLn   "website: https://github.com/barbarkaragul-oss/zsherlock"
+    putStrLn   "an unofficial fork of ShellCheck, not affiliated with the ShellCheck project"
 
 printOptional = do
     mapM f list
