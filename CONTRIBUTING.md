@@ -44,7 +44,7 @@ For anything larger than a small fix, open an issue first, so that we can agree 
 - Findings are checked with a test, a measurement or `zsh -n`. A finding that is not applied
   gets a reply that says why.
 - Say if an AI tool helped you. Everyone who took part in a commit is named in it, with a
-  `Co-Authored-By` line.
+  `Co-authored-by:` trailer, the form GitHub documents (GitHub reads it in any letter case).
 
 ## Releases
 
