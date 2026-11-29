@@ -10,8 +10,10 @@ data; none of its code runs. The top-level README quotes it at commit 0a839f0.
 Usage: zsh-eval/adios404.py CORPUS_REPO WORKDIR ZSHERLOCK [--syntax] [--overlap ZSH_EVAL_WORK]
   CORPUS_REPO  a clone of their repository
   WORKDIR      a folder for this script only. The sources go to WORKDIR/src/{main,heldout}/NAME
-               (the layout of their scripts/fetch.sh), the output to WORKDIR/out. Nothing is
-               ever deleted: a source folder at another commit, or with local changes, stops it.
+               (the layout of their scripts/fetch.sh), the output to WORKDIR/out. It never
+               deletes or replaces a source folder: one at another commit, or with local
+               changes, stops it. It removes only its own temporary files, and rewrites
+               WORKDIR/out.
   ZSHERLOCK    the binary to measure
   --syntax     also their 206 syntax snippets and zsh's own tests, both judged by zsh -n
                (needs zsh 5.9 on PATH)
@@ -29,12 +31,16 @@ What it prints:
 Each run is ZSHERLOCK --norc -s zsh -f json1 --files-from LIST from the list's source folder,
 the way their scripts/run.py runs their branch, with SHELLCHECK_OPTS removed from the
 environment. Exit status 0 means the measurement finished, whatever the numbers are.
+
+git, zsh -n and the binary run with your user's rights and your git configuration. Use a
+corpus and a binary you trust, and a WORKDIR of its own.
 """
 import collections
 import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -115,15 +121,24 @@ def fetch(repo, work, lists):
                 die(f"{dest} has local changes")
             continue
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        # Fetch into a new folder next to it, and move it into place only when complete.
+        # Fetch into a new folder of our own next to it, and move it into place only when
+        # complete. On any failure that folder, and only that folder, is removed.
         tmp = tempfile.mkdtemp(prefix=f".fetch-{r['dir']}-", dir=os.path.dirname(dest))
-        git("init", "-q", "--template=", tmp)
-        # GitHub serves any commit by its full hash, so only that commit is fetched.
-        git("-C", tmp, "fetch", "-q", "--depth", "1", r["url"], r["commit"])
-        git("-C", tmp, "-c", "advice.detachedHead=false", "checkout", "-q", "--detach", "FETCH_HEAD")
-        if git("-C", tmp, "rev-parse", "HEAD") != r["commit"]:
-            die(f"{r['url']} did not give {r['commit']}")
-        os.rename(tmp, dest)
+        try:
+            git("init", "-q", "--template=", tmp)
+            # GitHub serves any commit by its full hash, so only that commit is fetched.
+            git("-C", tmp, "fetch", "-q", "--depth", "1", r["url"], r["commit"])
+            git("-C", tmp, "-c", "advice.detachedHead=false", "checkout", "-q", "--detach", "FETCH_HEAD")
+            if git("-C", tmp, "rev-parse", "HEAD") != r["commit"]:
+                die(f"{r['url']} did not give {r['commit']}")
+            if os.path.lexists(dest):
+                die(f"{dest} appeared while fetching; move it away or use another WORKDIR")
+            os.rename(tmp, dest)
+        except subprocess.CalledProcessError as e:
+            die(f"fetching {r['url']} at {r['commit']} failed: {(e.stderr or '').strip()[:300]}")
+        finally:
+            if os.path.lexists(tmp):
+                shutil.rmtree(tmp)
         print(f"fetched {r['set']}/{r['dir']} at {r['commit'][:12]}")
     total = 0
     for lst in LISTS:
@@ -139,29 +154,36 @@ def fetch(repo, work, lists):
 def run(repo, work, binary, lists):
     out_dir = os.path.join(work, "out")
     os.makedirs(out_dir, exist_ok=True)
-    for lst in LISTS:
-        cmd = [binary, "--norc", "-s", "zsh", "-f", "json1",
-               "--files-from", os.path.join(repo, "manifest", lst + ".txt")]
-        with tempfile.NamedTemporaryFile(dir=out_dir, prefix=lst + ".", suffix=".tmp", delete=False) as f:
-            tmp = f.name
-        try:
-            with open(tmp, "wb") as f:
+    done = {}
+    try:
+        for lst in LISTS:
+            cmd = [binary, "--norc", "-s", "zsh", "-f", "json1",
+                   "--files-from", os.path.join(repo, "manifest", lst + ".txt")]
+            with tempfile.NamedTemporaryFile(dir=out_dir, prefix=lst + ".", suffix=".tmp", delete=False) as f:
+                done[lst] = f.name
                 p = subprocess.run(cmd, cwd=os.path.join(work, "src", lst), stdout=f, stderr=subprocess.PIPE,
                                    stdin=subprocess.DEVNULL, env=ENV, timeout=4 * 3600)
             if p.returncode not in (0, 1):
                 die(f"{lst}: exit {p.returncode}: {p.stderr.decode(errors='replace')[:500]}")
             try:
-                with open(tmp) as g:
+                with open(done[lst]) as g:
                     comments = json.load(g)["comments"]
             except (ValueError, KeyError):
                 die(f"{lst}: {binary} did not print json1 output")
-            listed = set(lists[lst][0])
-            strays = {c["file"] for c in comments} - listed
+            if not isinstance(comments, list) or not all(
+                    isinstance(c, dict) and {"file", "line", "endLine", "column", "code", "level"} <= set(c)
+                    for c in comments):
+                die(f"{lst}: the json1 output does not have the expected comments")
+            strays = {c["file"] for c in comments} - set(lists[lst][0])
             if strays:
                 die(f"{lst}: comments for files that are not in the list: {sorted(strays)[:5]}")
+        # Both lists finished: only now do both results replace the previous ones, so the
+        # two files always come from the same run.
+        for lst, tmp in done.items():
             os.replace(tmp, os.path.join(out_dir, lst + ".json"))
-        finally:
-            # A timeout, bad JSON or a stop above leaves no half-written file behind.
+    finally:
+        # A timeout, bad output or a stop above leaves no half-written file behind.
+        for tmp in done.values():
             if os.path.exists(tmp):
                 os.unlink(tmp)
 
@@ -210,6 +232,8 @@ def bugs_md(repo):
             spans = []
             for part in m.group(2).replace(" ", "").split(","):
                 a, _, b = part.partition("-")
+                if not a.isdigit() or not (b or a).isdigit() or not 1 <= int(a) <= int(b or a):
+                    die(f"BUGS.md row {n} has a line range that is empty or reversed: {part}")
                 spans.append((int(a), int(b or a)))
             rows[n] = (m.group(1), spans, cells[4])
     return rows
@@ -258,6 +282,11 @@ def labels(repo, work):
     for c in load(work, "heldout"):
         exact.add((norm(c["file"]), c["line"], c["column"], c["code"]))
         same_line.add((norm(c["file"]), c["line"], c["code"]))
+    # Two sample rows at the same place would both be matched by one comment: say so.
+    places = collections.Counter((norm(r["file"]), r["line"], r["column"], r["code"]) for r in sample)
+    shared = sum(count for count in places.values() if count > 1)
+    if shared:
+        print(f"  note: {shared} sample rows share their file, line, column and code with another")
     raw = {k: collections.Counter() for k in LABELS}
     for r in sample:
         key = (norm(r["file"]), int(r["line"]), int(r["code"][2:]))
@@ -273,15 +302,17 @@ def labels(repo, work):
 
 
 def judge(binary, code):
-    """zsh -n's verdict on some code (valid, invalid or timeout), and zsherlock's (accepts,
-    rejects or timeout). zsherlock rejects code when it gives an error-level SC1xxx comment."""
+    """zsh -n's verdict on some code (valid, invalid, or timeout when it hangs or is killed by a
+    signal), and zsherlock's (accepts, rejects or timeout). zsherlock rejects code when it gives
+    an error-level SC1xxx comment."""
     with tempfile.NamedTemporaryFile("wb", suffix=".zsh", delete=False) as t:
         t.write(code)
     try:
         try:
-            ok = subprocess.run(["zsh", "-f", "-n", t.name], capture_output=True, stdin=subprocess.DEVNULL,
-                                timeout=20).returncode == 0
-            zsh = "valid" if ok else "invalid"
+            status = subprocess.run(["zsh", "-f", "-n", t.name], capture_output=True,
+                                    stdin=subprocess.DEVNULL, timeout=20).returncode
+            # A negative status is a signal, not a syntax error: count it with the timeouts.
+            zsh = "valid" if status == 0 else "invalid" if status > 0 else "timeout"
         except subprocess.TimeoutExpired:
             zsh = "timeout"
         try:
@@ -434,8 +465,11 @@ def main():
     head = git("-C", repo, "rev-parse", "HEAD")
     with open(binary, "rb") as f:
         binary_sha = hashlib.sha256(f.read()).hexdigest()
-    version = subprocess.run([binary, "--version"], capture_output=True, text=True, env=ENV,
-                             stdin=subprocess.DEVNULL).stdout.split("\n")[0]
+    v = subprocess.run([binary, "--version"], capture_output=True, text=True, env=ENV,
+                       stdin=subprocess.DEVNULL, timeout=60)
+    if v.returncode != 0:
+        die(f"{binary} --version failed with exit {v.returncode}")
+    version = v.stdout.split("\n")[0]
     print(f"corpus repository at {head}" + ("" if head == EXPECTED_CORPUS else
           f" (the README's numbers are for {EXPECTED_CORPUS[:7]})"))
     print(f"binary {binary}: {version}, sha256 {binary_sha}")
@@ -448,7 +482,11 @@ def main():
     if zsh_eval_work:
         overlap(repo, zsh_eval_work, lists)
     if syntax:
-        zsh_version = subprocess.run(["zsh", "--version"], capture_output=True, text=True).stdout.strip()
+        z = subprocess.run(["zsh", "--version"], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=60)
+        if z.returncode != 0:
+            die("zsh --version failed; --syntax needs zsh on PATH")
+        zsh_version = z.stdout.strip()
         print(f"\n{zsh_version}" + ("" if zsh_version.startswith("zsh 5.9 ") else
                                     " (their labels were made with zsh 5.9)"))
         snippets(repo, binary)

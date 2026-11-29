@@ -1,12 +1,13 @@
 # zsherlock
 
-**zsherlock is ShellCheck with zsh support.** It is an unofficial fork of
-[ShellCheck](https://github.com/koalaman/shellcheck) and is not affiliated with or
-endorsed by the ShellCheck project. Please report problems here, not upstream.
+**zsherlock is an unofficial fork of [ShellCheck](https://github.com/koalaman/shellcheck)
+that also checks zsh scripts.** It is not affiliated with or endorsed by the ShellCheck
+project. Please report problems here, not upstream.
 
-ShellCheck refuses zsh scripts with SC1071. zsherlock checks them with zsh's own rules,
-and leaves bash, sh, dash and ksh alone: on 9,221 test scripts its output was the same as
-ShellCheck's, except for 3 where a message now lists zsh among the supported shells.
+ShellCheck refuses zsh scripts with SC1071. zsherlock checks them with zsh's own rules.
+For bash, sh, dash and ksh it is meant to change nothing: on 9,221 test scripts, with every
+optional check on, its output was the same as that of ShellCheck `400706c`, except for 3
+where a message now lists zsh among the supported shells.
 
 ## What it checks
 
@@ -20,7 +21,8 @@ ShellCheck's, except for 3 where a message now lists zsh among the supported she
   only apply when `KSH_ARRAYS` or `GLOB_SUBST` is on. Options set with `setopt`,
   `emulate` or on the `#!` line are taken into account.
 - Completion functions, Oh My Zsh themes and powerlevel10k or spaceship
-  configurations, with far fewer of the false alarms that ShellCheck's bash rules give there.
+  configurations, with fewer of the false alarms that ShellCheck's bash rules give there
+  (measured below).
 
 ## Install
 
@@ -98,16 +100,21 @@ publish for their branch and for ShellCheck master (`6e9ef7c`) forced to bash:
 - On their 206 syntax snippets and their split of zsh's own tests, zsherlock has the same
   totals as their branch: 206 of 206, and 2,823 of 2,922 blocks agree with `zsh -n`.
 
-The bug list was compiled by adios-404, not by us, and was published after zsherlock's rules
-were written; the rules were not tuned to it. The files are not new to zsherlock: 1,984 of
-the 2,395 are in its main corpus, whose samples its rules were written from (zsh,
-zsh-completions, zimfw and prezto at the same commits, Oh My Zsh at an earlier one), and 26
-more are in its holdout. `zsh-eval/adios404.py` reproduces all of this; the syntax figures
-need `--syntax` and the overlap needs `--overlap`.
+The bug list was compiled by adios-404, not by us, and the rules were not tuned to it: the
+commit of their corpus quoted here, `0a839f0`, is from 29 Nov 2026 at 16:26 (UTC+3), and
+zsherlock's last rule change, `c0c1a3b`, is from 01:56 that day. The files are not new to zsherlock. Its main
+corpus, whose samples its rules were written from, has 1,443 of them at the same commits
+(zsh, zsh-completions, zimfw and prezto) and 541 more Oh My Zsh files at an earlier commit;
+its holdout has 26.
+
+`zsh-eval/adios404.py CORPUS_REPO WORKDIR BINARY` reproduces zsherlock's figures above: the
+run, the bugs and the labels. `--syntax` adds the syntax figures, and `--overlap
+ZSH_EVAL_WORK` adds the overlap, counted from the file lists that `zsh-eval/run.sh` makes.
+The figures for adios-404's branch and for ShellCheck are read from their repository.
 
 ## Known limitations
 
-- About a third of zsh warnings in the main corpus are still false alarms. Typical ones:
+- In a sample of 100 zsh warnings from the main corpus, about a third were false alarms. Typical ones:
   names read through `(P)` or inside strings that are evaluated later, variables set in
   another file, literal braces such as `@{upstream}`, and prompt escapes such as `%F{...}`.
 - Not reported in zsh: a single-quoted `$HOME` path in an ordinary variable
@@ -135,13 +142,15 @@ need `--syntax` and the overlap needs `--overlap`.
   measurements in `zsh-eval/`.
 - zsherlock is made by a team of four. barbarkaragul-oss leads it: sets the goals, decides,
   and approves every change. Three AI models write and check each other's work:
-  - Claude (Anthropic) wrote zsherlock's code changes, its measurement scripts and its
-    documentation.
+  - Claude (Anthropic) wrote most of zsherlock's code changes, its measurement scripts and
+    its documentation.
   - Codex (OpenAI) labelled the samples behind the false-alarm figures without seeing
-    Claude's labels, reviewed the false-alarm rules adversarially, reviewed the speed-ups
-    twice, and reviewed this release; most fixes in it come from that review.
-  - Gemini Code Assist (Google) reviews the changes on GitHub; its review of the speed
-    measurement found a leaked file descriptor, fixed in `85fbb4e`.
+    Claude's labels, reviewed the false-alarm rules adversarially and the speed-ups twice,
+    and reviewed this release twice. Most fixes in the release come from those reviews, and
+    Codex wrote the release job's checks on the files it uploads and its safe re-runs.
+  - Gemini Code Assist (Google) reviews the changes on GitHub. Its review of the speed
+    measurement found a leaked file descriptor (fixed in `85fbb4e`), and its review of this
+    release found two more problems.
 
 ## License
 

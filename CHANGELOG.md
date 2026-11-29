@@ -14,10 +14,12 @@ the "Git" section below) and on adios-404's zsh branch.
 - `zsh-eval/`: one command that measures parsing, warnings, bash/sh output
   against upstream, `zsh -n` on zsh's own tests, and speed side by side
 - `zsh-eval/adios404.py`: parse stops and comments on adios-404's pinned corpus
-  next to their published numbers, their 46 real bugs, their hand labels, and
-  with `--syntax` their syntax snippets and their split of zsh's own tests
-- Release builds: a `v*` tag builds and tests everything and drafts a GitHub
-  release with archives for 7 platforms, which is then published by hand
+  next to their published numbers, their 46 real bugs, their hand labels, with
+  `--syntax` their syntax snippets and their split of zsh's own tests, and with
+  `--overlap` how many of their files are in zsherlock's corpora
+- Release builds: a `vX.Y.Z` tag builds and tests everything and drafts a
+  GitHub release with archives for 7 platforms, checked file by file, which is
+  then published by hand
 
 ### Changed
 - The program is called `zsherlock`. `--version` names it, and its `version:`
