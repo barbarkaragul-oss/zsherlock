@@ -143,18 +143,27 @@ def run(repo, work, binary, lists):
         cmd = [binary, "--norc", "-s", "zsh", "-f", "json1",
                "--files-from", os.path.join(repo, "manifest", lst + ".txt")]
         with tempfile.NamedTemporaryFile(dir=out_dir, prefix=lst + ".", suffix=".tmp", delete=False) as f:
-            p = subprocess.run(cmd, cwd=os.path.join(work, "src", lst), stdout=f, stderr=subprocess.PIPE,
-                               stdin=subprocess.DEVNULL, env=ENV, timeout=4 * 3600)
-        if p.returncode not in (0, 1):
-            os.unlink(f.name)
-            die(f"{lst}: exit {p.returncode}: {p.stderr.decode(errors='replace')[:500]}")
-        with open(f.name) as g:
-            comments = json.load(g)["comments"]
-        listed = set(lists[lst][0])
-        strays = {c["file"] for c in comments} - listed
-        if strays:
-            die(f"{lst}: comments for files that are not in the list: {sorted(strays)[:5]}")
-        os.replace(f.name, os.path.join(out_dir, lst + ".json"))
+            tmp = f.name
+        try:
+            with open(tmp, "wb") as f:
+                p = subprocess.run(cmd, cwd=os.path.join(work, "src", lst), stdout=f, stderr=subprocess.PIPE,
+                                   stdin=subprocess.DEVNULL, env=ENV, timeout=4 * 3600)
+            if p.returncode not in (0, 1):
+                die(f"{lst}: exit {p.returncode}: {p.stderr.decode(errors='replace')[:500]}")
+            try:
+                with open(tmp) as g:
+                    comments = json.load(g)["comments"]
+            except (ValueError, KeyError):
+                die(f"{lst}: {binary} did not print json1 output")
+            listed = set(lists[lst][0])
+            strays = {c["file"] for c in comments} - listed
+            if strays:
+                die(f"{lst}: comments for files that are not in the list: {sorted(strays)[:5]}")
+            os.replace(tmp, os.path.join(out_dir, lst + ".json"))
+        finally:
+            # A timeout, bad JSON or a stop above leaves no half-written file behind.
+            if os.path.exists(tmp):
+                os.unlink(tmp)
 
 
 def load(work, lst):

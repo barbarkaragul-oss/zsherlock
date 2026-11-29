@@ -34,6 +34,9 @@ do
     echo >&2 "$script is not an executable file"
     exit 2
   fi
-  docker run -i --mount "type=bind,source=$script,target=/usr/bin/build,readonly" \
+  # -v rather than --mount: --mount splits its value at commas, so a path with a comma
+  # would break it. The check above already rules out a missing script, which -v would
+  # otherwise mount as a new empty folder.
+  docker run -i -v "$script:/usr/bin/build:ro" \
     "$(< "$tagfile")" < "$file" | tar xz
 done
