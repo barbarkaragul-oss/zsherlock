@@ -1,28 +1,44 @@
 ---
 name: Bug report
-about: Create a new bug report
+about: A wrong warning, a missed problem, a script zsherlock cannot parse, or a crash
 title: ''
 labels: ''
 assignees: ''
 
 ---
 
-#### For bugs with existing features
+#### What kind of problem is it?
 
-- Rule Id (if any, e.g. SC1000):
-- My shellcheck version (`shellcheck --version` or "online"):
-- [ ] The rule's wiki page does not already cover this (e.g. https://shellcheck.net/wiki/SC2086)
-- [ ] I tried on https://www.shellcheck.net/ and verified that this is still a problem on the latest commit
+- [ ] A false alarm: a warning on code that is right
+- [ ] A missed problem: no warning on code that is wrong
+- [ ] A parse error on a script that zsh accepts (`zsh -n script` prints nothing)
+- [ ] A crash, or something else
 
-#### Here's a snippet or screenshot that shows the problem:
+#### Versions
 
-```sh
-#!/bin/sh
+- `zsherlock --version`, the first two lines:
+- `zsh --version`, if the script is for zsh:
+- The rule, if any (for example SC2086):
+
+#### The script, as small as you can make it
+
+```zsh
+#!/bin/zsh
 your script here
 ```
 
-#### Here's what shellcheck currently says:
+How you ran zsherlock (for example `zsherlock -s zsh script`):
+
+#### What zsherlock says
 
 
 
-#### Here's what I wanted or expected to see:
+#### What you expected, and why
+
+For zsh, a short `zsh -f -c '...'` run that shows what zsh really does helps a lot.
+
+#### Is it about zsh?
+
+- [ ] It happens only for zsh: `-s zsh`, a zsh `#!` line, a `.zsh` file or a `#compdef` function
+- [ ] It also happens for bash or sh scripts. zsherlock gives those the same output as ShellCheck,
+      so it is probably a ShellCheck issue: please look at https://github.com/koalaman/shellcheck/issues first.

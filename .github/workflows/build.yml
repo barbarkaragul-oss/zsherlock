@@ -348,7 +348,13 @@ jobs:
                 'release', 'create', tag, '--repo', repository, '--verify-tag', '--target', commit,
                 '--draft', '--title', `zsherlock ${tag}`, '--notes', notes,
               ], { stdio: 'inherit' });
+              // A new release can take a few seconds to appear in the list: the first run
+              // of v0.1.0 stopped here. Look again for up to half a minute.
               release = findRelease();
+              for (let attempt = 1; !release && attempt <= 10; attempt++) {
+                execFileSync('sleep', ['3']);
+                release = findRelease();
+              }
               if (!release) throw new Error(`Could not find the new draft for ${tag}`);
             }
 

@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: What a warning means
+    url: https://www.shellcheck.net/wiki/
+    about: zsherlock uses ShellCheck's warnings. Each SC code has a page on ShellCheck's wiki.
+  - name: A problem with bash or sh scripts
+    url: https://github.com/koalaman/shellcheck/issues
+    about: zsherlock gives bash and sh scripts the same output as ShellCheck, so those problems belong to ShellCheck.
