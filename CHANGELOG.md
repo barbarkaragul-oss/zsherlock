@@ -1,4 +1,12 @@
-## Unreleased
+## zsherlock v0.2.0
+zsherlock's first own zsh checks, for code that zsh accepts but that does the
+wrong thing. They were written for three bugs on adios-404's list that no tool
+caught before, so on adios-404's corpus zsherlock now points at 40 of their 46
+bugs instead of 37; since they were written after reading that list, 37 stays
+the independent figure. The bash/sh output is unchanged on 9,221 files. Written
+and reviewed by the team: Claude, Codex and Gemini Code Assist, with the
+maintainer's approval at each step.
+
 ### Added
 - zsherlock's own zsh checks, from SC4001 up, a range ShellCheck does not use:
   - SC4001: a missing case separator can turn a parenthesized pattern into
