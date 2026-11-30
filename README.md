@@ -36,11 +36,12 @@ page: Linux (x86_64, aarch64, armv6hf, riscv64), macOS (x86_64, aarch64) and Win
 Each binary archive contains the `zsherlock` program, its man page and the license, and has
 its checksum next to it in a `.sha512sum` file.
 
-The programs are not signed with a certificate:
-- On Windows, an antivirus may hold or block a program it has not seen before. Norton 360
-  stopped zsherlock 0.2.0 and sent it in for analysis, without calling it a virus.
-- On macOS, Gatekeeper stops programs that were downloaded with a browser. Files downloaded
-  with `curl` don't get the mark it looks for.
+The programs have no certificate-based signatures.
+- On one Windows 11 PC, Norton 360 held zsherlock v0.2.0 for analysis before first launch.
+  No malware verdict was reported.
+- On macOS, browser downloads typically carry quarantine metadata, which can trigger
+  Gatekeeper. `curl` usually does not add it. The arm64 binary has an ad-hoc signature
+  and lacks Developer ID signing and notarization.
 
 To build it yourself with [cabal](https://www.haskell.org/cabal/) (GHC 8.0 or newer), in the
 source folder:

@@ -6,8 +6,8 @@
   what the program prints for small scripts. Before, the builders only ran
   `--version` (under QEMU or Wine where needed), and the macOS programs did
   not run anywhere
-- README: the programs are not signed, and what that means on Windows and
-  macOS
+- README: the programs lack certificate-based signatures, and what that
+  means on Windows and macOS
 
 ## zsherlock v0.2.0
 zsherlock's first own zsh checks, for code that zsh accepts but that does the

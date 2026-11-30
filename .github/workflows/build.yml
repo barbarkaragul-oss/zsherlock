@@ -205,11 +205,35 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          # .prepare_deploy names the Windows archive zsherlock-TAG.zip, without the target
-          if [ "$TARGET" = windows.x86_64 ]
-          then archives=(deploy/zsherlock-*.zip)
-          else archives=(deploy/zsherlock-*."$TARGET".tar.?z)
+          # Use the same tags as package_source and the same names as .prepare_deploy.
+          tags=(latest)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]
+          then
+            tags+=(stable "$GITHUB_REF_NAME")
+            if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            then export PROGRAMTEST_EXPECTED_VERSION="${GITHUB_REF_NAME#v}"
+            fi
           fi
+          archives=()
+          for tag in "${tags[@]}"
+          do
+            base="deploy/zsherlock-$tag"
+            if [ "$TARGET" = windows.x86_64 ]
+            then archives+=("$base.zip")
+            else archives+=("$base.$TARGET.tar.xz" "$base.$TARGET.tar.gz")
+            fi
+          done
+          for archive in "${archives[@]}"
+          do
+            for path in "$archive" "$archive.sha512sum"
+            do
+              if ! [[ -f $path && ! -L $path ]]
+              then
+                printf 'Missing expected file: %s\n' "$path" >&2
+                exit 1
+              fi
+            done
+          done
           test/programtest "${archives[@]}"
 
   release:
@@ -232,16 +256,15 @@ jobs:
           name: deploy
           path: deploy/
 
-      - name: Check the tag, the files and the version
+      - name: Check the tag, assets, and checksums
         id: validate
         env:
           TAG: ${{ github.ref_name }}
         run: |
           node - <<'JS'
-          const { execFileSync } = require('node:child_process');
           const { createHash } = require('node:crypto');
           const fs = require('node:fs');
-          const { join, resolve } = require('node:path');
+          const { join } = require('node:path');
 
           async function digest(path, algorithm) {
             const hash = createHash(algorithm);
@@ -289,29 +312,14 @@ jobs:
               }
             }
 
-            // Inspect the version away from the validated upload directory.
-            const directory = fs.mkdtempSync(join(process.env.RUNNER_TEMP, 'zsherlock-version-'));
-            try {
-              const archive = resolve('deploy', prefix + 'linux.x86_64.tar.xz');
-              execFileSync('tar', ['-xJf', archive, '-C', directory], { stdio: 'inherit' });
-              const binary = join(directory, `zsherlock-${tag}`, 'zsherlock');
-              const version = execFileSync(binary, ['--version'], {
-                cwd: directory, encoding: 'utf8', timeout: 60_000,
-              }).split('\n', 1)[0];
-              if (version !== `zsherlock ${tag.slice(1)} - shell script analysis tool with zsh support`) {
-                throw new Error(`The program says ${JSON.stringify(version)}, the tag is ${tag}`);
-              }
-            } finally {
-              fs.rmSync(directory, { recursive: true, force: true });
-            }
-
+            // The read-only Try jobs checked the version from this same run's deploy artifact.
             // The release step uses this exact list and GitHub's SHA-256 digest format.
             const assets = {};
             for (const name of expected) {
               assets[name] = 'sha256:' + await digest(join('deploy', name), 'sha256');
             }
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `assets=${JSON.stringify(assets)}\n`);
-            console.log(`Validated ${expected.size} assets and the version for ${tag}`);
+            console.log(`Validated ${expected.size} assets for ${tag}`);
           }
 
           validate().catch(error => {
