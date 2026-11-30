@@ -1003,7 +1003,7 @@ build t = do
         linkRange condRange end
 
 
-handleCommand cmd vars args literalCmd = do
+handleCommand simpleCmdToken vars args literalCmd = do
     -- TODO: Handle assignments in declaring commands
     nativeZsh <- asks $ cfNativeZsh . cfParameters
 
@@ -1037,16 +1037,16 @@ handleCommand cmd vars args literalCmd = do
             case args of
                 _ NE.:| [] -> regular
                 (_ NE.:| newcmd:newargs) ->
-                    handleCommand newcmd vars (newcmd NE.:| newargs) $ getLiteralString newcmd
+                    handleCommand simpleCmdToken vars (newcmd NE.:| newargs) $ getLiteralString newcmd
         Just "command" ->
             case args of
                 _ NE.:| [] -> regular
                 (_ NE.:| newcmd:newargs) ->
-                    handleOthers (getId newcmd) vars (newcmd NE.:| newargs) $ getLiteralString newcmd
+                    handleOthers (getId simpleCmdToken) vars (newcmd NE.:| newargs) $ getLiteralString newcmd
         _ -> regular
 
   where
-    regular = handleOthers (getId cmd) vars args literalCmd
+    regular = handleOthers (getId simpleCmdToken) vars args literalCmd
     handleExit = do
         exitNode <- reader cfExitTarget
         case exitNode of
@@ -1070,7 +1070,7 @@ handleCommand cmd vars args literalCmd = do
                 unreachable <- newNode CFUnreachable
                 return $ Range ret unreachable
 
-    handleUnset (cmd NE.:| args) = do
+    handleUnset (_ NE.:| args) = do
         case () of
                 _ | "n" `elem` flagNames -> unsetWith CFUndefineNameref
                 _ | "v" `elem` flagNames -> unsetWith CFUndefineVariable
@@ -1089,7 +1089,7 @@ handleCommand cmd vars args literalCmd = do
 
     variableAssignRegex = mkRegex "^([_a-zA-Z][_a-zA-Z0-9]*)="
 
-    handleDeclare nativeZsh (cmd NE.:| args) = do
+    handleDeclare nativeZsh (_ NE.:| args) = do
         isFunc <- asks cfIsFunction
         -- This is a bit of a kludge: we don't have great support for things like
         -- 'declare -i x=$x' so do one round with declare x=$x, followed by declare -i x
@@ -1098,7 +1098,7 @@ handleCommand cmd vars args literalCmd = do
         assignments <- newNodeRange $ CFApplyEffects assignments
         addedProps <- if null added then newStructuralNode else newNodeRange $ CFApplyEffects added
         removedProps <- if null removed then newStructuralNode else newNodeRange $ CFApplyEffects removed
-        result <- newNodeRange $ CFSetExitCode (getId cmd)
+        result <- newNodeRange $ CFSetExitCode (getId simpleCmdToken)
         linkRanges [before, assignments, addedProps, removedProps, result]
       where
         opts = map fst $ getGenericOpts args
@@ -1189,7 +1189,7 @@ handleCommand cmd vars args literalCmd = do
             in
                 concatMap (drop 1) plusses
 
-    handlePrintf (cmd NE.:| args) =
+    handlePrintf (_ NE.:| args) =
         newNodeRange $ CFApplyEffects $ maybeToList findVar
       where
         findVar = do
@@ -1198,7 +1198,7 @@ handleCommand cmd vars args literalCmd = do
             name <- getLiteralString arg
             return $ IdTagged (getId arg) $ CFWriteVariable name CFValueString
 
-    handleWait (cmd NE.:| args) =
+    handleWait (_ NE.:| args) =
         newNodeRange $ CFApplyEffects $ maybeToList findVar
       where
         findVar = do
@@ -1207,11 +1207,11 @@ handleCommand cmd vars args literalCmd = do
             name <- getLiteralString arg
             return $ IdTagged (getId arg) $ CFWriteVariable name CFValueInteger
 
-    handleMapfile (cmd NE.:| args) =
+    handleMapfile (_ NE.:| args) =
         newNodeRange $ CFApplyEffects [findVar]
       where
         findVar =
-            let (id, name) = fromMaybe (getId cmd, "MAPFILE") $ getFromArg `mplus` getFromFallback
+            let (id, name) = fromMaybe (getId simpleCmdToken, "MAPFILE") $ getFromArg `mplus` getFromFallback
             in IdTagged id $ CFWriteVariable name CFValueArray
 
         getFromArg = do
@@ -1227,7 +1227,7 @@ handleCommand cmd vars args literalCmd = do
             guard $ isVariableName name
             return (getId c, name)
 
-    handleRead (cmd NE.:| args) = newNodeRange $ CFApplyEffects main
+    handleRead (_ NE.:| args) = newNodeRange $ CFApplyEffects main
       where
         main = fromMaybe fallback $ do
             flags <- getGnuOpts flagsForRead args
@@ -1251,13 +1251,13 @@ handleCommand cmd vars args literalCmd = do
         fallback =
             let
                 names = reverse $ map fromJust $ takeWhile isJust $ map (\c -> sequence (getId c, getLiteralString c)) $ reverse args
-                namesOrDefault = if null names then [(getId cmd, "REPLY")] else names
+                namesOrDefault = if null names then [(getId simpleCmdToken, "REPLY")] else names
                 hasDashA = any (== "a") $ map fst $ getGenericOpts args
                 value = if hasDashA then CFValueArray else CFValueString
             in
                 map (\(id, name) -> IdTagged id $ CFWriteVariable name value) namesOrDefault
 
-    handleDEFINE (cmd NE.:| args) =
+    handleDEFINE (_ NE.:| args) =
         newNodeRange $ CFApplyEffects $ maybeToList findVar
       where
         findVar = do
@@ -1266,9 +1266,9 @@ handleCommand cmd vars args literalCmd = do
             guard $ isVariableName str
             return $ IdTagged (getId name) $ CFWriteVariable str CFValueString
 
-    handleOthers id vars args cmd =
+    handleOthers id vars args maybeName =
         regularExpansion vars (NE.toList args) $ do
-            exe <- newNodeRange $ CFExecuteCommand cmd
+            exe <- newNodeRange $ CFExecuteCommand maybeName
             status <- newNodeRange $ CFSetExitCode id
             linkRange exe status
 
@@ -1286,9 +1286,9 @@ handleCommand cmd vars args literalCmd = do
 
             linkRanges $ [args] ++ assignments ++ [exe] ++ dropAssignments
 
-    regularExpansionWithStatus vars args@(cmd NE.:| _) p = do
+    regularExpansionWithStatus vars args p = do
         initial <- regularExpansion vars (NE.toList args) p
-        status <- newNodeRange $ CFSetExitCode (getId cmd)
+        status <- newNodeRange $ CFSetExitCode (getId simpleCmdToken)
         linkRange initial status
 
 

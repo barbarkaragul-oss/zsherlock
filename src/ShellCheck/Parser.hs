@@ -2683,6 +2683,10 @@ prop_readSimpleCommand12 = isWarning readSimpleCommand "elsif foo"
 prop_readSimpleCommand13 = isWarning readSimpleCommand "ElseIf foo"
 prop_readSimpleCommand14 = isWarning readSimpleCommand "elseif[$i==2]"
 prop_readSimpleCommand15 = isWarning readSimpleCommand "trap 'foo\"bar' INT"
+prop_readSimpleCommand16 = isOk readSimpleCommand "builtin export foo=(bar baz)"
+prop_readSimpleCommand17 = isOk readSimpleCommand "builtin declare -a foo=(bar baz)"
+prop_readSimpleCommand18 = isNotOk readSimpleCommand "builtin echo foo=(bar baz)"
+prop_readSimpleCommand19 = isNotOk readSimpleCommand "echo export foo=(bar baz)"
 prop_readZshTimeAfterAssignment1 = isWarning readScript "#!/bin/zsh\nMAKEFLAGS='' time make"
 prop_readZshTimeAfterAssignment2 = isWarning readScript "#!/bin/zsh\na=1 >x time make"
 prop_readZshTimeAfterAssignment3 = isOk readScript "#!/bin/zsh\ntime a=1 make\n>x time make\na=1; time make"
@@ -2706,7 +2710,10 @@ readSimpleCommand = called "simple command" $ do
       Just cmd -> do
             validateCommand cmd
             -- We have to ignore possible parsing problems from the lookAhead parser
-            firstArgument <- ignoreProblemsOf . optionMaybe . try . lookAhead $ readCmdWord
+            -- Only look ahead after `builtin`: parsing every first argument twice doubles the work per nested $(..)
+            firstArgument <- if isCommand ["builtin"] cmd
+                then ignoreProblemsOf . optionMaybe . try . lookAhead $ readCmdWord
+                else return Nothing
             zsh <- isZsh
             -- zsh: `VAR=x time cmd` is a syntax error, since time is a reserved word
             -- (`\time` is quoted, so it's a command and not the reserved word)
@@ -2719,7 +2726,7 @@ readSimpleCommand = called "simple command" $ do
             let zshPrecommands = if zsh then ["nocorrect"] else []
             suffix <- option [] $ getParser readCmdSuffix
                     -- If `export` or other modifier commands are called with `builtin` we have to look at the first argument
-                    (if isCommand ["builtin"] cmd then fromMaybe cmd firstArgument else cmd) [
+                    (fromMaybe cmd firstArgument) [
                         (["declare", "export", "local", "readonly", "typeset"] ++ zshModifiers, readModifierSuffix),
                         (["time"], readTimeSuffix),
                         (zshPrecommands, (:[]) <$> readPipeline),

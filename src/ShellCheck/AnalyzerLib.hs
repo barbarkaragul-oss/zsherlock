@@ -243,7 +243,7 @@ makeParameters spec = params
         hasNoglob = containsNoglob root,
         hasLastpipe =
             case shellType params of
-                Bash -> isOptionSet "lastpipe" root
+                Bash -> containsLastpipe root
                 Dash -> False
                 BusyboxSh -> False
                 Sh   -> False
@@ -252,24 +252,18 @@ makeParameters spec = params
                 Zsh  -> True,
         hasInheritErrexit =
             case shellType params of
-                Bash -> isOptionSet "inherit_errexit" root
+                -- POSIX mode enables inherit_errexit by default in Bash.
+                Bash -> containsInheritErrexit root || containsPosix root
                 Dash -> True
                 BusyboxSh -> True
                 Sh   -> True
                 Ksh  -> False
                 -- zsh's command substitutions inherit errexit
                 Zsh  -> True,
-        hasPipefail =
-            case shellType params of
-                Bash -> isOptionSet "pipefail" root
-                Dash -> isOptionSet "pipefail" root
-                BusyboxSh -> isOptionSet "pipefail" root
-                Sh -> isOptionSet "pipefail" root
-                Ksh  -> isOptionSet "pipefail" root
-                Zsh  -> isOptionSet "pipefail" root,
+        hasPipefail = containsPipefail root,
         hasExecfail =
             case shellType params of
-                Bash -> isOptionSet "execfail" root
+                Bash -> containsExecfail root
                 _ -> False,
         hasZshShCompatibility =
             shellType params == Zsh && containsZshShCompatibility root,
@@ -301,20 +295,38 @@ makeParameters spec = params
     }
     root = asScript spec
 
-
--- | detect e.g. 'set -o errexit' or 'set -e'
-isOptionSet' :: [Char] -> Char -> Token -> Bool
-isOptionSet' longOpt shortOpt root = isNothing $ doAnalysis (guard . not . isSetOption) root
+-- Detect shell option (`set -o errexit`, `shopt -o -s errexit`, `set -e`, `#!/bin/sh -e`)
+-- This is a hack that does not account for flow control, but helps disable certain warnings
+isOptionSet :: [Char] -> Maybe Char -> Token -> Bool
+isOptionSet longOpt shortOpt root = isNothing $ doAnalysis (guard . not . isSetOption) root
   where
+    shebangRegex c = mkRegex $ "[[:space:]]-[^-]*" ++ [c]
     isSetOption t =
         case t of
-            T_Script _ (T_Literal _ str) _ -> str `matches` re
-            T_SimpleCommand {}  ->
-                t `isUnqualifiedCommand` "set" &&
-                    (longOpt `elem` oversimplify t ||
-                        [shortOpt] `elem` map snd (getAllFlags t))
+            T_Script _ (T_Literal _ str) _ | isJust shortOpt ->
+                str `matches` shebangRegex (fromJust shortOpt)
+
+            T_SimpleCommand {}  -> fromMaybe False $ do
+                cmd <- getCommandName t
+                let flags = map snd $ getAllFlags t
+                let strings = oversimplify t
+                return $ case cmd of
+                    "set" ->
+                        (longOpt `elem` strings && "o" `elem` flags) ||
+                            isJust shortOpt && [fromJust shortOpt] `elem` flags
+                    "shopt" ->
+                        longOpt `elem` strings && "s" `elem` flags
+                    _ -> False
             _ -> False
-    re = mkRegex $ "[[:space:]]-[^-]*" ++ [shortOpt]
+
+containsErrexit = isOptionSet "errexit" (Just 'e')
+containsAllexport = isOptionSet "allexport" (Just 'a')
+containsNoglob = isOptionSet "noglob" (Just 'f')
+containsPipefail = isOptionSet "pipefail" Nothing
+containsLastpipe = isOptionSet "lastpipe" Nothing
+containsExecfail = isOptionSet "execfail" Nothing
+containsInheritErrexit = isOptionSet "inherit_errexit" Nothing
+containsPosix = isOptionSet "posix" Nothing
 
 -- zsh: an option change that lasts for the rest of the script. Option names
 -- are lowercase, without underscores.
@@ -552,35 +564,6 @@ containsZshMultiosOff root = any turnsOff $ zshOptionChanges root
 -- zsh with its own rules for unquoted expansions: they aren't split or
 -- globbed, and $array is the whole array.
 isNativeZsh params = shellType params == Zsh && not (hasZshShCompatibility params)
-
-containsAllexport = isOptionSet' "allexport" 'a'
--- Does this script mention 'set -e' anywhere?
--- Used as a hack to disable certain warnings.
-containsErrexit = isOptionSet' "errexit" 'e'
-containsNoglob = isOptionSet' "noglob" 'f'
-
-containsSetOption opt root = isNothing $ doAnalysis (guard . not . isOptionSet) root
-  where
-    isOptionSet t =
-        case t of
-            T_SimpleCommand {}  ->
-                t `isUnqualifiedCommand` "set" &&
-                    (opt `elem` oversimplify t ||
-                        "o" `elem` map snd (getAllFlags t))
-            _ -> False
-
-containsShopt shopt root =
-        isNothing $ doAnalysis (guard . not . isShoptSet) root
-    where
-        isShoptSet t =
-            case t of
-                T_SimpleCommand {}  ->
-                    t `isUnqualifiedCommand` "shopt" &&
-                        (shopt `elem` oversimplify t)
-                _ -> False
-
--- Does this script mention 'shopt -s $opt' or 'set -o $opt' anywhere?
-isOptionSet opt root = containsShopt opt root || containsSetOption opt root
 
 -- Make sure all shells in supportedShellDialects resolve with shellForExecutable
 prop_supportedShellsResolve = isJust $ sequence $ map shellForExecutable supportedShellDialects
