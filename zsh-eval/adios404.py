@@ -58,10 +58,11 @@ COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 # A user's SHELLCHECK_OPTS (for example -e SC2034) would change the counts.
 ENV = {k: v for k, v in os.environ.items() if k != "SHELLCHECK_OPTS"}
 # bugs.tsv gives no code ("-") for the bugs no tool caught before. zsherlock's own checks were
-# written for two of them; this table, not adios-404's data, names their codes and lines. For
-# #23, BUGS.md names the ";" that ends the case item too early (line 641); SC4001 points at the
-# "(create-iptun)" that this turns into a command (line 644).
-OWN_CHECKS = {23: ("SC4001", [(641, 644)]), 31: ("SC4002", [(137, 137)])}
+# written for two of them, after reading the list. This table, not adios-404's data, names
+# their codes, the line bugs.tsv gives, and the line the warning must start on. For #23,
+# bugs.tsv gives line 641, a ";" that ends only the command before it and not the case item, so
+# zsh runs the "(create-iptun)" on line 644 as a command; SC4001 points there.
+OWN_CHECKS = {23: ("SC4001", 641, 644), 31: ("SC4002", 137, 137)}
 
 
 def die(message):
@@ -282,15 +283,15 @@ def bugs(repo, work):
         n = int(r["n"])
         if n not in OWN_CHECKS:
             continue
-        code, spans = OWN_CHECKS[n]
-        if r["code"] != "-" or not any(a <= int(r["line"]) <= b for a, b in spans):
+        code, listed, expected = OWN_CHECKS[n]
+        if r["code"] != "-" or int(r["line"]) != listed:
             die(f"bug {n}: OWN_CHECKS no longer fits bugs.tsv")
-        near = [c for c in by_file[r["set"], norm(r["file"])] if any(a <= c["line"] <= b for a, b in spans)]
+        near = [c for c in by_file[r["set"], norm(r["file"])] if c["line"] == expected]
         hit = any(f"SC{c['code']}" == code for c in near)
         own += hit
-        found = ",".join(f"SC{given}@{at}" for at, given in sorted({(c["line"], c["code"]) for c in near})) or "-"
-        lines = ",".join(f"{a}-{b}" if a != b else f"{a}" for a, b in spans)
-        print(f"  {n:2} {'yes' if hit else ' - '}  {code} on line {lines}  {r['file']}  zsherlock: {found}")
+        found = ",".join(sorted({f"SC{c['code']}@{c['line']}" for c in near})) or "-"
+        print(f"  {n:2} {'yes' if hit else ' - '}  {code} on line {expected} (bugs.tsv: {listed})  "
+              f"{r['file']}  zsherlock: {found}")
     print(f"zsherlock's own checks point at {own} of {len(OWN_CHECKS)}; with the {hits} above, "
           f"{hits + own} of {len(tsv)}")
 

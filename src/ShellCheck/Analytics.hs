@@ -5962,62 +5962,217 @@ prop_checkZshCaseItemSubshell9 = verifyNot checkZshCaseItemSubshell "#!/bin/zsh\
 prop_checkZshCaseItemSubshell10 = verifyNot checkZshCaseItemSubshell "#!/bin/zsh\ncase $1 in\n  (a) cd x; (make) &\n  wait;;\nesac"
 prop_checkZshCaseItemSubshell11 = verifyNot checkZshCaseItemSubshell "#!/bin/zsh\nfoo; (b)\nbar"
 prop_checkZshCaseItemSubshell12 = verifyNot checkZshCaseItemSubshell "#!/bin/bash\ncase $1 in\n  (a)\n    echo one;\n  (b)\n    echo two;;\nesac"
--- A case item that ends in ; or a line break instead of ;; goes on into the next line, so in
--- zsh a following (pattern) line is a subshell that runs the pattern as a command, as in
--- adios-404's bug #23. Only words made of literals and globs count, and not the first command
--- of an item, which can be a real subshell.
+prop_checkZshCaseItemSubshell13 = verifyNot checkZshCaseItemSubshell "#!/bin/zsh\ncase $1 in\n  (a)\n    print one\n    (load_cache |& log_refresh);;\nesac"
+prop_checkZshCaseItemSubshell14 = verifyNot checkZshCaseItemSubshell "#!/bin/zsh\ncase $1 in\n  (a) print one; (refresh_cache);;\nesac"
+-- A semicolon or line break can end the command while leaving its case item open. A following
+-- (pattern) can then parse as a subshell that runs the pattern as a command, as in
+-- adios-404's bug #23. It counts only when it looks like a case item: a subshell that starts
+-- a line after the command before it, holding words made of literals and globs, joined by
+-- plain | if there are several. The first command of an item can be a real subshell, and so
+-- can one on the same line as the command before it, or one with |&.
 checkZshCaseItemSubshell params t =
     when (shellType params == Zsh) $
         case t of
             T_CaseExpression _ _ items ->
-                sequence_ [check cmd | (_, _, body) <- items, cmd <- drop 1 body]
+                sequence_ [check prev cmd | (_, _, body) <- items, (prev, cmd) <- zip body (drop 1 body)]
             _ -> return ()
   where
-    check cmd =
+    check prev cmd =
         case cmd of
-            T_Pipeline _ [] [T_Redirecting _ [] (T_Subshell id [T_Pipeline _ _ cmds])]
-                | all isPatternWord cmds ->
+            T_Pipeline _ [] [T_Redirecting _ [] (T_Subshell id [T_Pipeline _ seps cmds])]
+                | all isPlainPipe seps && all isPatternWord cmds && startsLaterLine prev id ->
                     warn id 4001 "This runs as a subshell, not as a new case item. Did you forget ;; before it?"
             _ -> return ()
+    isPlainPipe (T_Pipe _ "|") = True
+    isPlainPipe _ = False
     isPatternWord cmd =
         case cmd of
             T_Redirecting _ [] (T_SimpleCommand _ [] [word]) -> isJust $ getGlobOrLiteralString word
             _ -> False
+    startsLaterLine prev id = fromMaybe False $ do
+        (_, prevEnd) <- Map.lookup (getId prev) (tokenPositions params)
+        (start, _) <- Map.lookup id (tokenPositions params)
+        return $ posLine start > posLine prevEnd
 
 
 prop_checkZshArithmeticGlob1 = verify checkZshArithmeticGlob "#!/bin/zsh\nshift (( $2 - 1 )) words"
-prop_checkZshArithmeticGlob2 = verify checkZshArithmeticGlob "#!/bin/zsh\nprint ((n+1))"
-prop_checkZshArithmeticGlob3 = verify checkZshArithmeticGlob "#!/bin/zsh\nreturn ((ret))"
+prop_checkZshArithmeticGlob2 = verify checkZshArithmeticGlob "#!/bin/zsh\nf() { return (( ret + 1 )); }"
+prop_checkZshArithmeticGlob3 = verify checkZshArithmeticGlob "#!/bin/zsh\nexit ((code))"
 prop_checkZshArithmeticGlob4 = verifyNot checkZshArithmeticGlob "#!/bin/zsh\nshift $(( $2 - 1 )) words"
 prop_checkZshArithmeticGlob5 = verifyNot checkZshArithmeticGlob "#!/bin/zsh\n(( n = n + 1 ))"
-prop_checkZshArithmeticGlob6 = verifyNot checkZshArithmeticGlob "#!/bin/zsh\nprint -l *.(c|h) (#i)readme* ((a|b)|c) ((a)|(b))"
-prop_checkZshArithmeticGlob7 = verifyNot checkZshArithmeticGlob "#!/bin/zsh\nls ((#i)foo) ((a|b)) ((x))(N)"
-prop_checkZshArithmeticGlob8 = verifyNot checkZshArithmeticGlob "#!/bin/zsh\nprint '(( n - 1 ))' \"(( n ))\""
+prop_checkZshArithmeticGlob6 = verifyNot checkZshArithmeticGlob "#!/bin/zsh\nshift ((a|b)) ((a)|(b)) ((#i)n)"
+prop_checkZshArithmeticGlob7 = verifyNot checkZshArithmeticGlob "#!/bin/zsh\nprint -rl -- (( n + 1 )) ((draft *)) (($stem*)) ((*.zsh))"
+prop_checkZshArithmeticGlob8 = verifyNot checkZshArithmeticGlob "#!/bin/zsh\nshift '(( n - 1 ))' \"(( n ))\""
 prop_checkZshArithmeticGlob9 = verifyNot checkZshArithmeticGlob "#!/bin/zsh\nif (( n > 1 )); then print ok; fi"
 prop_checkZshArithmeticGlob10 = verifyNot checkZshArithmeticGlob "#!/bin/zsh\nT_SUB \"adds a plugin\" ((\n  zplug foo/bar\n  t_ok $? \"added\"\n))"
--- In zsh, (( )) in an argument is a pattern group inside a pattern group: a glob, which fails
--- with "no matches found" or expands to file names. It's never arithmetic there, as in
--- adios-404's bug #31, `shift (( $2 - 1 )) words`. Only words that are exactly ((...)), with no
--- | at either level, count: anything else around them makes a real pattern more likely.
+prop_checkZshArithmeticGlob11 = verifyNot checkZshArithmeticGlob "#!/bin/zsh\nnoglob shift (( $n - 1 ))"
+prop_checkZshArithmeticGlob12 =
+    verify checkZshArithmeticGlob script && verifyTreeFix (runNodeAnalysis checkZshArithmeticGlob) script script
+  where script = "#!/bin/zsh\nbuiltin shift (( $n * 2 )) words"
+prop_checkZshArithmeticGlob13 = verifyTreeFix (runNodeAnalysis checkZshArithmeticGlob)
+    "#!/bin/zsh\nshift (( $2 - 1 )) words"
+    "#!/bin/zsh\nshift $(( $2 - 1 )) words"
+prop_checkZshArithmeticGlob14 =
+    verify checkZshArithmeticGlob script && verifyTreeFix (runNodeAnalysis checkZshArithmeticGlob) script script
+  where script = "#!/bin/zsh\nf() { return ((n *)); }"
+prop_checkZshArithmeticGlob15 =
+    verify checkZshArithmeticGlob script && verifyTreeFix (runNodeAnalysis checkZshArithmeticGlob) script script
+  where script = "#!/bin/zsh\nexit ((1 2))"
+prop_checkZshArithmeticGlob16 = verifyNot checkZshArithmeticGlob "#!/bin/zsh\nitems=(one two)\ntarget=items\nshift 1 ((items))\nshift ((items))\nshift (($target))\nshift (( n ))\nshift ((n *)) words\nshift ((1 2)) words"
+prop_checkZshArithmeticGlob17 = verify checkZshArithmeticGlob "#!/bin/zsh\nshift -p (( n + 1 )) words"
+prop_checkZshArithmeticGlob18 = verifyNot checkZshArithmeticGlob "#!/bin/zsh\nreturn 0 ((x)); exit $(( n )) ((y))"
+prop_checkZshArithmeticGlob19 =
+    verify checkZshArithmeticGlob script && verifyTreeFix (runNodeAnalysis checkZshArithmeticGlob) script script
+  where script = "#!/bin/zsh\nf() { return ((n++1)); }"
+prop_checkZshArithmeticGlob20 = verifyTreeFix (runNodeAnalysis checkZshArithmeticGlob)
+    "#!/bin/zsh\nshift ((2)) words\nf() { return (( n + +1 )); }"
+    "#!/bin/zsh\nshift $((2)) words\nf() { return $(( n + +1 )); }"
+prop_checkZshArithmeticGlob21 = verifyNot checkZshArithmeticGlob
+    "#!/bin/zsh\nshift ((items*n))\nreturn ((items*n))\nexit ((x[0-9]))"
+prop_checkZshArithmeticGlob22 = verifyNot checkZshArithmeticGlob
+    "#!/bin/zsh\nf() { return ((n\\+1)); }"
+prop_checkZshArithmeticGlob23 =
+    verifyCodes checkZshArithmeticGlob [4002, 4002] script
+        && verifyTreeFix (runNodeAnalysis checkZshArithmeticGlob) script script
+  where script = "#!/bin/zsh\nf() { return ((++n)); }\nexit ((n--1))"
+prop_checkZshArithmeticGlob24 = verifyNot checkZshArithmeticGlob
+    "#!/bin/zsh\nshift() { print -rl -- \"$@\"; }\nshift (( n + 1 ))\ncommand shift (( n + 1 ))"
+prop_checkZshArithmeticGlob25 = verifyNot checkZshArithmeticGlob
+    "#!/bin/zsh\nf() { setopt localoptions nullglob; return ((ret)); }"
+prop_checkZshArithmeticGlob26 = verifyTreeFix (runNodeAnalysis checkZshArithmeticGlob)
+    "#!/bin/zsh\nshift -- ((2)) words"
+    "#!/bin/zsh\nshift -- $((2)) words"
+prop_checkZshArithmeticGlob27 = verify checkZshArithmeticGlob
+    "#!/bin/zsh\nf() { setopt localoptions nullglob; return ((ret)); }\nshift (( $2 - 1 )) words"
+prop_checkZshArithmeticGlob28 =
+    verify checkZshArithmeticGlob script && verifyTreeFix (runNodeAnalysis checkZshArithmeticGlob) script script
+  where script = "#!/bin/zsh\nexit ((1 / 0))"
+prop_checkZshArithmeticGlob29 = all (verifyNot checkZshArithmeticGlob) [
+    "#!/bin/zsh\nsetopt NO_CASE_GLOB\nf() { return ((n)); }",
+    "#!/bin/zsh\nf() { setopt localoptions; unsetopt CASE_GLOB; return ((n)); }"
+    ]
+prop_checkZshArithmeticGlob30 = verifyNot checkZshArithmeticGlob
+    "#!/bin/zsh\nalias -g shift=print\nbuiltin shift (( n + 1 ))"
+
+-- In an argument, (( )) is a pattern group inside a pattern group. Bug #31
+-- passes (( $2 - 1 )) as shift's count. The count is optional, so a pattern
+-- that could select an array by name is ambiguous even in first position.
 checkZshArithmeticGlob params t =
     when (shellType params == Zsh) $
         case t of
-            T_SimpleCommand _ _ (_:args) -> mapM_ check args
+            T_SimpleCommand _ _ (cmd:args)
+                | getUnquotedLiteral cmd == Just "builtin"
+                , builtin:operands <- args -> checkBuiltin True builtin operands
+                | otherwise -> checkBuiltin False cmd args
             _ -> return ()
   where
-    check word =
-        case word of
-            T_NormalWord id [T_Extglob _ "" [T_NormalWord _ [T_Extglob _ "" [_]]]]
-                | onOneLine id ->
-                    warnWithFix id 4002 "In zsh, (( )) in an argument is a glob pattern, not arithmetic. Use $(( )) instead." $
-                        fixWith [replaceStart id params 0 "$"]
+    checkBuiltin explicit cmd args =
+        case getUnquotedLiteral cmd of
+            Just name | name `elem` ["shift", "return", "exit"] ->
+                mapM_ (check explicit name) $ listToMaybe $
+                    if name == "shift" then shiftOperands args else args
             _ -> return ()
-    -- A (( )) argument over several lines is something else, like the test blocks of zspec,
-    -- the test tool of zplug, whose files zsh itself can't run.
-    onOneLine id =
-        case Map.lookup id (tokenPositions params) of
-            Just (start, end) -> posLine start == posLine end
-            Nothing -> True
+
+    shiftOperands args =
+        case dropWhile ((== Just "-p") . getLiteralString) args of
+            flag:rest | getLiteralString flag == Just "--" -> rest
+            operands -> operands
+
+    check explicit name word =
+        case word of
+            T_NormalWord id [T_Extglob _ "" [T_NormalWord _ [T_Extglob _ "" [T_NormalWord _ parts]]]]
+                | Just source <- concat <$> mapM sourcePart parts
+                , any (/= ' ') source
+                , '*' `notElem` source || spacedStar source
+                , not (redefined explicit name)
+                , not (isZshNoglobbed params word || globbingChanged word) -> do
+                    let valid = isArithmetic source
+                    when (name /= "shift" || valid && isCount source) $
+                        if valid && all (`notElem` "*/%") source
+                        then warnWithFix id 4002 "In zsh, (( )) in an argument is a glob pattern, not arithmetic. Use $(( )) to pass the result." $
+                            fixWith [replaceStart id params 0 "$"]
+                        else warn id 4002 "In zsh, (( )) in an argument is a glob pattern, not arithmetic. Write the number as a valid $(( ))."
+            _ -> return ()
+
+    root = rootNode params
+    -- A global alias can rewrite the target name even after builtin.
+    redefined explicit name =
+        Map.member dispatchName (functions root)
+        || Map.member dispatchName scriptAliases
+        || explicit && Map.member name scriptAliases
+      where
+        dispatchName = if explicit then "builtin" else name
+        scriptAliases = aliases root
+
+    globbingChanged word = hasNoglob params || hasZshGlobSubst params
+        || any changesGlobbing (zshOptionChanges root)
+        || any (any changesGlobbing . zshOptionChanges) (mapMaybe scopeBody path)
+      where
+        path = NE.toList $ getPath (parentMap params) word
+
+    scopeBody token =
+        case token of
+            T_Function _ _ _ _ body -> Just body
+            T_AnonymousFunction _ _ body -> Just body
+            T_Subshell id commands -> Just $ T_BraceGroup id commands
+            T_DollarExpansion id commands -> Just $ T_BraceGroup id commands
+            T_Backticked id commands -> Just $ T_BraceGroup id commands
+            T_ProcSub id _ commands -> Just $ T_BraceGroup id commands
+            _ -> Nothing
+    changesGlobbing change =
+        case change of
+            ZshSetOption option ->
+                option `elem` ["noglob", "nonomatch", "nullglob", "cshnullglob", "globsubst", "shwordsplit", "nocaseglob"]
+            ZshUnsetOption option -> option `elem` ["glob", "nomatch", "caseglob"]
+            _ -> False
+
+    -- A literal count operator or a space beside * rules out a bare array
+    -- name. A compact wildcard such as items*n can still select itemsn.
+    spacedStar source = " * " `isInfixOf` source || " *" `isSuffixOf` dropWhileEnd (== ' ') source
+    isCount source = isDecimal (dropWhile (== ' ') $ dropWhileEnd (== ' ') source)
+        || any (`elem` "+-/%") source || spacedStar source
+
+    -- Check spans because literals in the pattern AST have already lost escapes.
+    -- Join the exact parts before parsing so operators can cross token boundaries.
+    sourcePart part = do
+        source <- case part of
+            T_Literal _ text | all isArithmeticChar text -> Just text
+            T_Glob _ "*" -> Just "*"
+            _ -> parameterSource part
+        (start, end) <- Map.lookup (getId part) (tokenPositions params)
+        guard $ posLine start == posLine end
+            && posColumn end - posColumn start == fromIntegral (length source)
+        return source
+
+    isArithmeticChar c = isVariableChar c || c `elem` " +-*/%<>!&=,."
+    parameterSource (T_DollarBraced _ braced (T_NormalWord _ [T_Literal _ ref]))
+        | isVariableName ref || not (null ref) && all isDigit ref =
+            Just $ if braced then "${" ++ ref ++ "}" else "$" ++ ref
+    parameterSource _ = Nothing
+
+    -- Require the complete replacement to parse as arithmetic. The parser can
+    -- also interpret $(( as the start of a command substitution.
+    isArithmetic source = isJust $ do
+        let parsed = pScript ("#!/bin/zsh\n: $((" ++ source ++ "))\n")
+        guard $ null (prComments parsed)
+        T_Annotation _ _ (T_Script _ _ [T_Pipeline _ [] [cmd]]) <- prRoot parsed
+        [_, T_NormalWord _ [T_DollarArithmetic _ expression]] <- getCommandArgv cmd
+        guard $ readOnlyArithmetic expression
+
+    readOnlyArithmetic expression =
+        case expression of
+            TA_Sequence _ [term] -> readOnlyArithmetic term
+            TA_Variable _ var [] -> isVariableName var
+            TA_Expansion _ [T_Literal _ literal] -> isDecimal literal
+            TA_Expansion _ [param] -> isJust $ parameterSource param
+            TA_Unary _ op term ->
+                op `elem` ["+", "-", "!"] && readOnlyArithmetic term
+            TA_Binary _ _ lhs rhs -> readOnlyArithmetic lhs && readOnlyArithmetic rhs
+            _ -> False
+
+    isDecimal "0" = True
+    isDecimal (first:rest) = first `elem` ['1'..'9'] && all isDigit rest
+    isDecimal _ = False
 
 return []
 runTests =  $( [| $(forAllProperties) (quickCheckWithResult (stdArgs { maxSuccess = 1 }) ) |])

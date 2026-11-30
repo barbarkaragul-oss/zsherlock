@@ -23,10 +23,9 @@ where a message now lists zsh among the supported shells.
 - Completion functions, Oh My Zsh themes and powerlevel10k or spaceship
   configurations, with fewer of the false alarms that ShellCheck's bash rules give there
   (measured below).
-- Its own zsh checks, for code that zsh accepts but that does the wrong thing: a case item
-  that ends in `;` before a `(pattern)` line, which zsh then runs as a command (SC4001), and
-  `(( ))` used as an argument, which is a glob in zsh, not arithmetic (SC4002). They are
-  explained in [doc/checks](doc/checks/README.md).
+- Its own zsh checks catch a missing case separator when the next parenthesized pattern
+  parses as a subshell (SC4001) and grouped globs that look like a `shift` count or a
+  `return` or `exit` status (SC4002). Both have pages in [doc/checks](doc/checks/README.md).
 
 ## Install
 
