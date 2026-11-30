@@ -179,7 +179,7 @@ try_archive() {
   local archive=$1 dir file
   echo "== ${archive##*/}"
   [ -f "$archive" ] || { fail "there is no $archive"; return; }
-  ( check_sum "$archive" ) || fail "the checksum of ${archive##*/}"
+  ( check_sum "$archive" ) || { fail "the checksum of ${archive##*/}"; return; }
   dir=$(mktemp -d "$temp/archive.XXXXXX") || exit 1
   case $archive in
     *.zip) unzip -q "$archive" -d "$dir" || { fail "can't unpack it"; return; }
