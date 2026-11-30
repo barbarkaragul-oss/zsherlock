@@ -33,7 +33,15 @@ where a message now lists zsh among the supported shells.
 
 Download a binary from the [releases](https://github.com/barbarkaragul-oss/zsherlock/releases)
 page: Linux (x86_64, aarch64, armv6hf, riscv64), macOS (x86_64, aarch64) and Windows (x86_64).
-Each binary archive contains the `zsherlock` program, its man page and the license.
+Each binary archive contains the `zsherlock` program, its man page and the license, and has
+its checksum next to it in a `.sha512sum` file.
+
+The programs have no certificate-based signatures.
+- On one Windows 11 PC, Norton 360 held zsherlock v0.2.0 for analysis before first launch.
+  No malware verdict was reported.
+- On macOS, browser downloads typically carry quarantine metadata, which can trigger
+  Gatekeeper. `curl` usually does not add it. The arm64 binary has an ad-hoc signature
+  and lacks Developer ID signing and notarization.
 
 To build it yourself with [cabal](https://www.haskell.org/cabal/) (GHC 8.0 or newer), in the
 source folder:

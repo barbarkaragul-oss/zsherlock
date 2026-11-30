@@ -37,8 +37,9 @@ For anything larger than a small fix, open an issue first, so that we can agree 
 
 ## Pull requests
 
-- Open the pull request against `main`. CI builds and tests it on six GHC versions and seven
-  platforms.
+- Open the pull request against `main`. CI tests it on six GHC versions, builds it for seven
+  platforms, and runs the packaged programs on Linux (x86_64, aarch64), macOS and Windows
+  (`test/programtest`).
 - Gemini Code Assist reviews pull requests on GitHub, and Codex reviews larger changes. The
   maintainer approves the merge. Nobody approves their own change.
 - Findings are checked with a test, a measurement or `zsh -n`. A finding that is not applied
@@ -48,8 +49,9 @@ For anything larger than a small fix, open an issue first, so that we can agree 
 
 ## Releases
 
-A `vX.Y.Z` tag makes CI build and test everything again and draft a GitHub release. The draft
-has archives for seven platforms, checked file by file. The maintainer publishes it.
+A `vX.Y.Z` tag makes CI build and test everything again. CI tries every expected archive
+on the platforms with native runners before drafting a GitHub release. The draft has
+archives for seven platforms, checked file by file. The maintainer publishes it.
 
 ## License
 

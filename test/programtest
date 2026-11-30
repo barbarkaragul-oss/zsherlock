@@ -1,0 +1,289 @@
+#!/usr/bin/env bash
+# Try a packaged zsherlock the way a user gets it: check the archive against its .sha512sum
+# file, unpack it, and run the program on small scripts whose results are known.
+# CI does this on each system it has a runner for (try_programs in .github/workflows/build.yml).
+# Usage: test/programtest ARCHIVE...
+# It has to work in macOS's bash 3.2 and in Git Bash on Windows.
+set -u
+unset SHELLCHECK_OPTS
+
+[ $# -gt 0 ] || { echo "Usage: $0 ARCHIVE..." >&2; exit 2; }
+
+failures=0
+fail() {
+  echo "FAIL: $*" >&2
+  failures=$((failures + 1))
+}
+
+temp=$(mktemp -d) || exit 1
+trap 'rm -rf "$temp"' EXIT
+absolute_temp=$(cd -- "$temp" && pwd -P) || exit 1
+temp=$absolute_temp
+
+# capture NAME STATUS INPUT ARGUMENT...
+capture() {
+  local name=$1 wanted=$2 stdin_file=$3 status=0
+  shift 3
+  if ! { "$program" "$@" || status=$?; } < "$stdin_file" > "$temp/output" 2>&1
+  then
+    fail "$name: could not open the input or output"
+    return 1
+  fi
+  if [ "$status" -ne "$wanted" ]
+  then
+    fail "$name: exit status $status instead of $wanted"
+    cat "$temp/output"
+    return 1
+  fi
+}
+
+normalize_output() {
+  # Preserve embedded carriage returns and a missing final newline.
+  perl -pe '
+    BEGIN { binmode STDIN or die $!; binmode STDOUT or die $! }
+    s/\r\n\z/\n/;
+    END { close STDOUT or die $! }
+  ' < "$temp/output" > "$temp/printed" ||
+    { fail "$1: could not normalize the output"; return 1; }
+}
+
+# expect NAME STATUS ARGUMENT...: compare with the expected output on stdin.
+input=/dev/null
+expect() {
+  local name=$1 wanted=$2
+  shift 2
+  cat > "$temp/wanted" || { fail "$name: could not save the expected output"; return; }
+  capture "$name" "$wanted" "$input" "$@" || return
+  normalize_output "$name" || return
+  diff "$temp/wanted" "$temp/printed" ||
+    fail "$name: the output differs (< expected, > printed)"
+}
+
+read_header() {
+  capture "$1" 0 /dev/null "$1" || return 1
+  normalize_output "$1" || return 1
+  head -n 1 "$temp/printed" > "$temp/header" ||
+    { fail "$1: could not read the first line"; return 1; }
+}
+
+expect_prefix() {
+  local option=$1 prefix=$2 first
+  read_header "$option" || return
+  first=$(cat "$temp/header") || { fail "$option: could not read the first line"; return; }
+  [[ $first == "$prefix"* ]] || fail "$option: expected a line starting with $prefix, got: $first"
+}
+
+expect_version() {
+  local tag=$1 version=${PROGRAMTEST_EXPECTED_VERSION:-} first expected
+  local version_tag='^v[0-9]+\.[0-9]+\.[0-9]+$'
+  [[ $tag =~ $version_tag ]] && version=${tag#v}
+  read_header --version || return
+  first=$(cat "$temp/header") || { fail "--version: could not read the first line"; return; }
+  echo "$first"
+  if [ -n "$version" ]
+  then
+    expected="zsherlock $version - shell script analysis tool with zsh support"
+    [ "$first" = "$expected" ] || fail "--version: expected $expected, got: $first"
+  else
+    case $first in
+      'zsherlock '[0-9]*' - shell script analysis tool with zsh support') ;;
+      *) fail "--version: unexpected first line: $first" ;;
+    esac
+  fi
+}
+
+write_scripts() {
+  cat > case.zsh << 'EOF' || return 1
+#!/bin/zsh
+case $1 in
+  (start)
+    print starting
+    ;
+  (stop)
+    print stopping
+    ;;
+esac
+EOF
+  cat > shift.zsh << 'EOF' || return 1
+#!/bin/zsh
+shift (( CURRENT - 2 )) words
+EOF
+  cat > test.zsh << 'EOF' || return 1
+#!/bin/zsh
+old=$(git config user.name)
+if [ $old != $1 ]; then
+  print changed
+fi
+EOF
+  cat > fine.zsh << 'EOF' || return 1
+#!/bin/zsh
+# Türkçe “tırnak”: zsh does not split an unquoted variable
+dir=$1
+cp $dir/a $dir/b
+for f in $dir/*.zsh(.N); do print -r -- ${f:t:r} "ığüşöç"; done
+EOF
+  cat > broken.zsh << 'EOF' || return 1
+#!/bin/zsh
+if true; then
+  print a
+EOF
+  cat > words.sh << 'EOF' || return 1
+#!/bin/bash
+echo $1
+EOF
+  mkdir config rc || return 1
+  cat > config/.zshrc << 'EOF' || return 1
+setopt extended_glob
+shift (( n - 1 ))
+EOF
+  cat > main.zsh << 'EOF' || return 1
+#!/bin/zsh
+source ./lib.zsh
+print $from_lib
+EOF
+  echo 'from_lib=1' > lib.zsh || return 1
+  cp words.sh rc/words.sh || return 1
+  echo 'disable=SC2086' > rc/.shellcheckrc
+}
+
+try_program() {
+  expect_version "$1"
+  expect_prefix --help 'Usage: zsherlock [OPTIONS...] FILES...'
+  expect_prefix --list-optional 'name:    add-default-case'
+
+  expect 'a missing ;;' 1 --norc -f gcc case.zsh << 'EOF'
+case.zsh:6:3: warning: This runs as a subshell, not as a new case item. Did you forget ;; before it? [SC4001]
+EOF
+  expect 'arithmetic as an argument' 1 --norc -f gcc shift.zsh << 'EOF'
+shift.zsh:2:7: warning: In zsh, (( )) in an argument is a glob pattern, not arithmetic. Use $(( )) to pass the result. [SC4002]
+EOF
+  expect 'an empty operand in [ ]' 1 --norc -f gcc test.zsh << 'EOF'
+test.zsh:3:6: note: In zsh, an empty unquoted expansion disappears from [ ]. Double quote it to keep the operand. [SC2086]
+test.zsh:3:14: note: In zsh, an empty unquoted expansion disappears from [ ]. Double quote it to keep the operand. [SC2086]
+EOF
+  expect 'zsh with nothing wrong, not only ASCII' 0 --norc -f gcc fine.zsh < /dev/null
+  expect 'a syntax error' 1 --norc -f gcc broken.zsh << 'EOF'
+broken.zsh:2:1: error: Couldn't find 'fi' for this 'if'. [SC1046]
+broken.zsh:2:1: error: Couldn't parse this if expression. Fix to allow more checks. [SC1073]
+broken.zsh:4:1: error: Expected 'fi' matching previously mentioned 'if'. [SC1047]
+broken.zsh:4:1: error: Expected 'fi'. Fix any mentioned problems and try again. [SC1072]
+EOF
+  expect 'bash' 1 --norc -f gcc words.sh << 'EOF'
+words.sh:2:6: note: Double quote to prevent globbing and word splitting. [SC2086]
+EOF
+  expect 'a .zshrc' 1 --norc -f gcc config/.zshrc << 'EOF'
+config/.zshrc:2:7: warning: In zsh, (( )) in an argument is a glob pattern, not arithmetic. Use $(( )) to pass the result. [SC4002]
+EOF
+  expect 'a sourced file' 0 --norc -x -f gcc main.zsh < /dev/null
+  expect 'a .shellcheckrc' 0 -f gcc rc/words.sh < /dev/null
+  capture 'a missing file' 2 /dev/null --norc no-such-file.zsh
+  input=case.zsh
+  expect 'standard input' 1 --norc -s zsh -f gcc - << 'EOF'
+-:6:3: warning: This runs as a subshell, not as a new case item. Did you forget ;; before it? [SC4001]
+EOF
+  input=/dev/null
+  expect '-f tty' 1 --norc --color=never case.zsh << 'EOF'
+
+In case.zsh line 6:
+  (stop)
+  ^----^ SC4001 (warning): This runs as a subshell, not as a new case item. Did you forget ;; before it?
+
+For more information:
+  https://github.com/barbarkaragul-oss/zsherlock/blob/main/doc/checks/SC4001.md -- This runs as a subshell, not as a...
+EOF
+  expect '-f diff' 1 --norc --color=never -f diff shift.zsh << 'EOF'
+--- a/shift.zsh
++++ b/shift.zsh
+@@ -1,2 +1,2 @@
+ #!/bin/zsh
+-shift (( CURRENT - 2 )) words
++shift $(( CURRENT - 2 )) words
+
+EOF
+  expect '-f json1' 1 --norc -f json1 case.zsh << 'EOF'
+{"comments":[{"file":"case.zsh","line":6,"endLine":6,"column":3,"endColumn":9,"level":"warning","code":4001,"message":"This runs as a subshell, not as a new case item. Did you forget ;; before it?","fix":null}]}
+EOF
+}
+
+check_sum() {
+  local archive=$1 sum
+  [[ -f $archive.sha512sum && ! -L $archive.sha512sum ]] || return 1
+  # Hash the selected file and reconstruct the single line produced by .prepare_deploy.
+  if command -v sha512sum > /dev/null
+  then sum=$(sha512sum -b < "$archive") || return 1
+  else sum=$(shasum -a 512 -b < "$archive") || return 1
+  fi
+  printf '%s  ./%s\n' "${sum%% *}" "${archive##*/}" > "$temp/checksum" || return 1
+  cmp -s "$temp/checksum" "$archive.sha512sum"
+}
+
+try_archive() {
+  local archive=$1 name=${1##*/} dir package package_dir program file
+  local tar_name='^(zsherlock-.+)\.(linux|darwin)\.[^.]+\.tar\.(xz|gz)$'
+  echo "== $name"
+  [[ -f $archive && ! -L $archive ]] || { fail "there is no regular file at $archive"; return; }
+  check_sum "$archive" || { fail "the checksum of $name"; return; }
+  dir=$(mktemp -d "$temp/archive.XXXXXX") || { fail "could not make an extraction directory"; return; }
+  case $name in
+    zsherlock-?*.zip)
+      package=${name%.zip}
+      package_dir=$dir
+      program=$package_dir/zsherlock.exe
+      unzip -q "$archive" -d "$dir" || { fail "can't unpack it"; return; }
+      ;;
+    *)
+      [[ $name =~ $tar_name ]] || { fail "unexpected archive name: $name"; return; }
+      package=${BASH_REMATCH[1]}
+      package_dir=$dir/$package
+      program=$package_dir/zsherlock
+      tar -xf "$archive" -C "$dir" || { fail "can't unpack it"; return; }
+      ;;
+  esac
+  if ! [[ -d $package_dir && ! -L $package_dir && -f $program && -x $program && ! -L $program ]]
+  then
+    fail "there is no regular executable at ${program#"$dir/"}"
+    return
+  fi
+  for file in LICENSE.txt README.txt zsherlock.1
+  do
+    [[ -f $package_dir/$file && -s $package_dir/$file && ! -L $package_dir/$file ]] ||
+      fail "there is no regular, nonempty $file in it"
+  done
+  if [ "$(uname -s)" = Darwin ]
+  then
+    # For the log only: the signature (macOS on ARM kills programs without one) and the
+    # oldest macOS the program says it runs on
+    codesign -dv "$program" 2>&1 | grep -E '^(Signature|Format)'
+    otool -l "$program" | grep -E '^ *(minos|version) ' | head -n 1
+  fi
+  if ! mkdir "$dir/scripts" || ! cd "$dir/scripts"
+  then
+    fail "could not set up the fixture directory"
+    return
+  fi
+  if write_scripts
+  then try_program "${package#zsherlock-}"
+  else fail "could not write the fixtures"
+  fi
+  cd "$start" || exit 1
+}
+
+start=$PWD
+for archive
+do
+  case $archive in
+    /*) ;;
+    [A-Za-z]:/*|[A-Za-z]:\\*)
+      archive=$(cygpath -u "$archive") || { fail "could not convert the Windows path"; continue; }
+      ;;
+    *) archive=$start/$archive ;;
+  esac
+  try_archive "$archive"
+done
+
+if [ "$failures" -gt 0 ]
+then
+  echo "$failures failed" >&2
+  exit 1
+fi
+echo "All of it worked"
