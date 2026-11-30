@@ -43,7 +43,7 @@ zsherlockDocs = "https://github.com/barbarkaragul-oss/zsherlock/blob/main/doc/ch
 
 wikiLinkFor :: Integer -> String
 wikiLinkFor code
-    | code == 1900 || (code >= 4000 && code < 5000) = zsherlockDocs ++ "SC" ++ show code ++ ".md"
+    | code == 1900 || (code >= 4001 && code < 5000) = zsherlockDocs ++ "SC" ++ show code ++ ".md"
     | otherwise = wikiLink ++ "SC" ++ show code
 
 -- An arbitrary Ord thing to order warnings

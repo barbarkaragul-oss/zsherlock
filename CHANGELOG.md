@@ -1,17 +1,19 @@
 ## Unreleased
 ### Added
 - zsherlock's own zsh checks, from SC4001 up, a range ShellCheck does not use:
-  - SC4001: a case item that ends in `;` or a line break before a `(pattern)`
-    line, which zsh then runs as a subshell command (adios-404's bug #23)
-  - SC4002: `(( ))` used as a command argument, which is a glob in zsh, not
-    arithmetic; the fix adds the `$` (adios-404's bug #31)
-- zsh: SC2086 (info) for an unquoted variable in `[ ]` that may be empty, which
-  zsh drops, so `[ $a != $b ]` fails when `$a` is empty (adios-404's bug #37).
-  The data-flow analysis now knows, in native zsh only, whether a value can be
-  empty. Written by Codex
-- `doc/checks/`: pages for zsherlock's own codes (SC1900, SC4001, SC4002). The
-  terminal output and `--list-optional` link there for them instead of to
-  ShellCheck's wiki, which has no such pages
+  - SC4001: a missing case separator can turn a parenthesized pattern into
+    a subshell (adios-404's bug #23)
+  - SC4002: a grouped glob appears where a `shift` count or a `return` or
+    `exit` status is expected. The fix adds `$` when the replacement passes
+    arithmetic validation and contains no `*`, `/`, or `%`
+    (adios-404's bug #31)
+- zsh: SC2086 (info) for a potentially empty unquoted parameter in `[ ]`.
+  zsh drops the empty expansion, so `[ $a != $b ]` can fail when `$a` is
+  empty (adios-404's bug #37). Native-zsh data-flow analysis now tracks
+  whether a value can be empty and recognizes `integer` and `float`
+  declarations. Written by Codex
+- `doc/checks/`: terminal diagnostics link to zsherlock's pages for SC1900,
+  SC4001, and SC4002
 - `zsh-eval/adios404.py` counts, apart from adios-404's own codes, the bugs in
   their list that zsherlock's own checks were written for
 - `CONTRIBUTING.md`: how to report a problem, how changes are tested,
@@ -21,9 +23,8 @@
   for warnings' meanings and for bash/sh problems
 
 ### Fixed
-- zsh: the data-flow analysis reads `integer` and `float` declarations, so
-  `n+=1` on such a variable is no longer reported as appending (SC2324); 17
-  false alarms fewer in zinit
+- zsh: SC2324 recognizes variables declared with `integer` when checking
+  `n+=1`. This removes 17 false alarms in zinit
 - The release job looks again for up to half a minute when a new draft
   release does not show in GitHub's list at once; the first run of v0.1.0
   stopped there
