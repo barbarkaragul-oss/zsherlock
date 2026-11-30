@@ -202,6 +202,7 @@ nodeChecks = [
     ,checkBatsTestDoesNotUseNegation
     ,checkCommandIsUnreachable
     ,checkSpacefulnessCfg
+    ,checkZshEmptyTestOperands
     ,checkOverwrittenExitCode
     ,checkUnnecessaryArithmeticExpansionIndex
     ,checkUnnecessaryParens
@@ -2591,6 +2592,7 @@ prop_checkSpacefulnessCfg66 = verifyNot checkSpacefulnessCfg "f() { s=$?; echo $
 prop_checkSpacefulnessCfg67 = verifyNot checkSpacefulnessCfg "#!/bin/zsh\nx='a b *'; ls $x; : ${y:=*}"
 prop_checkSpacefulnessCfg68 = verify checkSpacefulnessCfg "#!/bin/zsh\nsetopt shwordsplit\nx='a b'; ls $x"
 prop_checkSpacefulnessCfg69 = verify checkSpacefulnessCfg "#!/bin/zsh\nemulate -L sh\nx='a b'; ls $x"
+prop_checkSpacefulnessCfg70 = verify checkSpacefulnessCfg "#!/bin/bash\ninteger n; n=$(cmd); echo $n"
 
 checkSpacefulnessCfg = checkSpacefulnessCfg' True
 checkVerboseSpacefulnessCfg = checkSpacefulnessCfg' False
@@ -2643,6 +2645,130 @@ checkSpacefulnessCfg' dirtyPass params token@(T_DollarBraced id _ list) =
             && isParamTo parents ":" token
 
 checkSpacefulnessCfg' _ _ _ = return ()
+
+
+prop_checkZshEmptyTestOperands1 =
+    verify checkZshEmptyTestOperands "#!/bin/zsh\n[ $a != $b ]"
+prop_checkZshEmptyTestOperands2 =
+    all (verify checkZshEmptyTestOperands . ("#!/bin/zsh\n" ++)) [
+        "[ -n $x ]",
+        "[ -f $file ]",
+        "[ ! -f $file ]",
+        "[ x = x -a $a = y ]",
+        "x=$(cmd); [ $x = y ]",
+        "[ ${x-} = y ]",
+        "x=; [ ${x-word} = word ]",
+        "[ ${x:+word} = word ]",
+        "[ ${x:-$fallback} = y ]",
+        "[ ${x:=\"\"} = y ]",
+        "x=abc; [ ${x#abc} = y ]",
+        "if f; then x=1; else x=; fi; [ $x = 1 ]",
+        "x=$a/literal; if f; then x=; fi; [ $x = y ]",
+        "typeset -E n; typeset +E n; n=; [ $n = y ]",
+        "for dir in \"$directories\"; do [ -d $dir ]; done",
+        "for dir in '' $directories; do [ -d $dir ]; done"
+    ]
+prop_checkZshEmptyTestOperands3 =
+    all (verifyNot checkZshEmptyTestOperands . ("#!/bin/zsh\n" ++)) [
+        "[ \"$a\" != \"$b\" ]",
+        "[ x$a = x ]",
+        "[[ $a != $b ]]",
+        "[ $#x -gt 0 ]",
+        "[ ${#x} -gt 0 ]",
+        "[ $? -eq 0 ]",
+        "[ $# -eq 0 ]",
+        "[ $$ -gt 0 ]",
+        "[ $a ]",
+        "[ -z $x ]"
+    ]
+prop_checkZshEmptyTestOperands4 =
+    all (verifyNot checkZshEmptyTestOperands . ("#!/bin/zsh\n" ++)) [
+        "[ ${x:-none} = none ]",
+        "[ ${x:='none'} = none ]",
+        "[ ${x:?$why} = y ]"
+    ]
+prop_checkZshEmptyTestOperands5 =
+    all (verifyNot checkZshEmptyTestOperands . ("#!/bin/zsh\n" ++)) [
+        "a=1; [ $a = 1 ]",
+        "a='some text'; [ $a = x ]",
+        "x=$a/literal; [ $x = y ]",
+        "local file=$root\"/Contents/version.plist\"; [ -f $file ]",
+        "if f; then x=$a/one; else x=$b/two; fi; [ $x = y ]",
+        "integer n; [ $n -eq 0 ]",
+        "typeset -i n; [ $n -eq 0 ]",
+        "float n; [ $n = x ]",
+        "typeset -F n; [ $n = x ]",
+        "float n; x=$n; [ $x = y ]",
+        "for dir in $directories; do [ -d $dir ]; done"
+    ]
+prop_checkZshEmptyTestOperands6 =
+    all (verifyNot checkZshEmptyTestOperands) [
+        "[ $a != $b ]",
+        "#!/bin/zsh\nsetopt shwordsplit\n[ $a != $b ]",
+        "#!/bin/zsh\nemulate sh\n[ $a != $b ]",
+        "#!/bin/zsh\n# shellcheck disable=SC2086\n[ $a != $b ]"
+    ]
+prop_checkZshEmptyTestOperands7 =
+    verifyTreeFix (runNodeAnalysis checkZshEmptyTestOperands)
+        "#!/bin/zsh\n[ $a != $b ]"
+        "#!/bin/zsh\n[ \"$a\" != \"$b\" ]"
+prop_checkZshEmptyTestOperands8 =
+    all (verifyNot checkZshEmptyTestOperands . ("#!/bin/zsh\n" ++)) [
+        "if [ $(cmd) = x ]; then :; fi",
+        "[ x = `cmd` ]",
+        "[ $(echo $line | wc -l) -eq 1 ]"
+    ]
+prop_checkZshEmptyTestOperands9 =
+    all (verifyNot checkZshEmptyTestOperands . specialTest) [
+        "UID", "EUID", "GID", "EGID", "PPID", "CURRENT"
+    ]
+  where
+    specialTest name = "#!/bin/zsh\n[ $" ++ name ++ " -eq 0 ]"
+
+checkZshEmptyTestOperands :: Parameters -> Token -> Writer [TokenComment] ()
+checkZshEmptyTestOperands params (T_Condition _ SingleBracket _ condition)
+    | isNativeZsh params = checkCondition condition
+  where
+    checkCondition t = case t of
+        TC_Binary _ _ _ lhs rhs -> checkOperand lhs >> checkOperand rhs
+        TC_Unary _ _ "!" inner -> checkCondition inner
+        TC_Unary _ _ op operand | op /= "-z" -> checkOperand operand
+        TC_Group _ _ inner -> checkCondition inner
+        TC_And _ _ _ lhs rhs -> checkCondition lhs >> checkCondition rhs
+        TC_Or _ _ _ lhs rhs -> checkCondition lhs >> checkCondition rhs
+        _ -> return ()
+
+    checkOperand (T_NormalWord _ [part@(T_DollarBraced _ _ body)])
+        | parameterMayBeEmpty part body = report part
+    checkOperand _ = return ()
+
+    parameterMayBeEmpty part body
+        | isCountingReference part = False
+        | ":?" `isPrefixOf` getBracedModifier (concat $ oversimplify body) = False
+        | hasNonEmptyDefault body = False
+        | Just name <- getUnmodifiedParameterExpansion part =
+            name `notElem` (["?", "#", "$"] ++ zshIntegerParameters)
+            && not (knownNonEmpty (getId part) name)
+        | otherwise = True
+
+    hasNonEmptyDefault body
+        | Just text <- getLiteralString body
+        , ':' : op : (_:_) <- getBracedModifier text = op `elem` "-="
+        | otherwise = False
+
+    -- Modifiers can erase a non-empty value, so only look up plain references.
+    knownNonEmpty id name = fromMaybe False $ do
+        guard $ isVariableName name
+        cfga <- cfgAnalysis params
+        state <- CF.getIncomingState cfga id
+        variable <- Map.lookup name $ CF.variablesInScope state
+        return $ CF.variableIsDefinitelyNonEmpty variable
+
+    report part =
+        infoWithFix (getId part) 2086
+            "In zsh, an empty unquoted expansion disappears from [ ]. Double quote it to keep the operand." $
+            addDoubleQuotesAround params part
+checkZshEmptyTestOperands _ _ = return ()
 
 
 prop_CheckVariableBraces1 = verify checkVariableBraces "a='123'; echo $a"
@@ -5874,12 +6000,6 @@ checkPlusEqualsNumber params t =
         _ -> return ()
 
   where
-    zshIntegerParameters = [
-        "CURSOR", "MARK", "HISTNO", "NUMERIC", "PENDING", "BUFFERLINES", "UNDO_CHANGE_NO",
-        "UNDO_LIMIT_NO", "YANK_START", "YANK_END", "SUFFIX_START", "SUFFIX_END",
-        "REGION_ACTIVE", "CURRENT", "COLUMNS", "LINES", "SECONDS", "RANDOM", "SHLVL",
-        "HISTSIZE", "SAVEHIST", "KEYTIMEOUT", "LISTMAX", "MAILCHECK"
-        ]
     isNumber state word =
         let
             unquotedLiteral = getUnquotedLiteral word

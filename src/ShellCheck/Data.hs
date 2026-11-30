@@ -352,6 +352,15 @@ zshAssociativeArrays = [
     "colour", "fg", "fg_bold", "fg_no_bold", "bg", "bg_bold", "bg_no_bold", "hook_com"
   ]
 
+-- Non-empty numeric parameters in zsh, including completion and widget parameters
+-- in the contexts where zsh provides them.
+zshIntegerParameters = [
+    "UID", "EUID", "GID", "EGID", "PPID", "CURSOR", "MARK", "HISTNO", "NUMERIC", "PENDING",
+    "BUFFERLINES", "UNDO_CHANGE_NO", "UNDO_LIMIT_NO", "YANK_START", "YANK_END",
+    "SUFFIX_START", "SUFFIX_END", "REGION_ACTIVE", "CURRENT", "COLUMNS", "LINES",
+    "SECONDS", "RANDOM", "SHLVL", "HISTSIZE", "SAVEHIST", "KEYTIMEOUT", "LISTMAX", "MAILCHECK"
+  ]
+
 -- Integer or float zsh parameters (values never contain spaces), in addition to
 -- variablesWithoutSpaces. Matters only under sh_word_split/emulate sh, since native
 -- zsh does not split unquoted expansions.

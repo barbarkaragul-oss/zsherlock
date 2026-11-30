@@ -7,6 +7,11 @@
     `exit` status is expected. The fix adds `$` when the replacement passes
     arithmetic validation and contains no `*`, `/`, or `%`
     (adios-404's bug #31)
+- zsh: SC2086 (info) for a potentially empty unquoted parameter in `[ ]`.
+  zsh drops the empty expansion, so `[ $a != $b ]` can fail when `$a` is
+  empty (adios-404's bug #37). Native-zsh data-flow analysis now tracks
+  whether a value can be empty and recognizes `integer` and `float`
+  declarations. Written by Codex
 - `doc/checks/`: terminal diagnostics link to zsherlock's pages for SC1900,
   SC4001, and SC4002
 - `zsh-eval/adios404.py` counts, apart from adios-404's own codes, the bugs in
@@ -18,6 +23,8 @@
   for warnings' meanings and for bash/sh problems
 
 ### Fixed
+- zsh: SC2324 recognizes variables declared with `integer` when checking
+  `n+=1`. This removes 17 false alarms in zinit
 - The release job looks again for up to half a minute when a new draft
   release does not show in GitHub's list at once; the first run of v0.1.0
   stopped there

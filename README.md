@@ -26,6 +26,8 @@ where a message now lists zsh among the supported shells.
 - Its own zsh checks catch a missing case separator when the next parenthesized pattern
   parses as a subshell (SC4001) and grouped globs that look like a `shift` count or a
   `return` or `exit` status (SC4002). Both have pages in [doc/checks](doc/checks/README.md).
+- Potentially empty unquoted parameters in native zsh single-bracket tests. zsh drops an
+  empty expansion, so `[ $a != $b ]` can fail when `$a` is empty. SC2086 suggests double quotes.
 
 ## Install
 
@@ -89,31 +91,32 @@ publish for their branch and for ShellCheck master (`6e9ef7c`) forced to bash:
 
 | measure | zsherlock | adios-404's branch | ShellCheck, `-s bash` |
 |---|---:|---:|---:|
-| their 46 real bugs: a comment with the code they list, on the bug's lines | 37 | 37 | 16 |
+| their 46 real bugs: a comment with the code they list, on the bug's lines | 38 | 37 | 16 |
 | files that stop parsing (SC1070, SC1072, SC1088 or SC1089) | 0 | 3 | 649 |
-| comments, all levels | 4,439 | 8,600 | 20,372 |
+| comments, all levels | 4,426 | 8,600 | 20,372 |
 
-- zsherlock points at the same 37 bugs as their branch. Of the other 9, their BUGS.md says
-  that six were found while checking a warning, two are valid zsh that does the wrong thing,
-  and one is an empty unquoted variable in `[ ]`, which ShellCheck's SC2086 catches in bash
-  mode.
-- After reading their list, we wrote zsherlock's own checks for the two that are valid zsh
-  doing the wrong thing: SC4001 finds #23 and SC4002 finds #31, which makes 39 of 46. They
-  were written for these bugs, so they are not an independent test like the 37 above, and
-  `adios404.py` counts them apart, since their bugs.tsv gives no code for them. On zsherlock's
-  own corpora (2,562 files) the two checks give four warnings, and all four are real bugs: #23,
-  #31, #25 (where SC2317 already pointed at the next line) and one in zinit that is not on
-  their list.
+- zsherlock points at the same 37 bugs as their branch, and at #37, an empty unquoted
+  variable in `[ ]` that ShellCheck's SC2086 catches in bash mode. Of the other 8, their
+  BUGS.md says that six were found while checking a warning and two are valid zsh that does
+  the wrong thing.
+- After reading their list, we wrote checks for three of the bugs no tool caught before:
+  SC2086 in `[ ]` finds #37 (counted in the table), and zsherlock's own SC4001 and SC4002 find
+  #23 and #31, which `adios404.py` counts apart because their bugs.tsv gives no code for them.
+  That makes 40 of 46. These checks were written for these bugs, so they are not an
+  independent test like the 37 found before them. On zsherlock's own corpora (2,562 files)
+  the three checks give nine warnings, and eight are right: #23, #31, #37 (on both operands),
+  #25 (where SC2317 already pointed at the next line), one in zinit that is not on their
+  list, and two values in Oh My Zsh plugins that can be empty. The ninth is a path built from
+  `$PWD`, which can't be empty.
 - They labelled 244 of their branch's warnings by hand. At the same place (file, line, column
   and code), zsherlock still gives all 11 they marked as real bugs and 67 of the 69 they marked
   correct but minor, and no longer gives 97 of the 164 they marked as false alarms.
 - On their 206 syntax snippets and their split of zsh's own tests, zsherlock has the same
   totals as their branch: 206 of 206, and 2,823 of 2,922 blocks agree with `zsh -n`.
 
-The bug list was compiled by adios-404, not by us, and apart from SC4001 and SC4002 the rules
+The bug list was compiled by adios-404, not by us, and apart from those three checks the rules
 were not tuned to it: the commit of their corpus quoted here, `0a839f0`, is from 29 Nov 2026
-at 16:26 (UTC+3), and the last rule change before those two, `c0c1a3b`, is from 01:56 that
-day. The files are not new to zsherlock. Its main corpus, whose samples its rules were
+at 16:26 (UTC+3), and the last rule change before them, `c0c1a3b`, is from 01:56 that day. The files are not new to zsherlock. Its main corpus, whose samples its rules were
 written from, has 1,443 of them at the same commits (zsh, zsh-completions, zimfw and prezto)
 and 541 more Oh My Zsh files at an earlier commit; its holdout has 26.
 
@@ -130,8 +133,8 @@ The figures for adios-404's branch and for ShellCheck are read from their reposi
 - Not reported in zsh: a single-quoted `$HOME` path in an ordinary variable
   (`backup_dir='$HOME/backups'`), completion candidates split at spaces (`compadd $(…)`),
   options left on their own line after a missing backslash (SC2215), options set through
-  `eval`, function-local `emulate -L sh`, and an unquoted variable that may be empty inside
-  `[ ]` (`[ $a != $b ]`).
+  `eval`, function-local `emulate -L sh`, and a command substitution used directly in `[ ]`
+  that may be empty (`[ $(cmd) = x ]`), since most such commands always print something.
 - SC2086 still fires in zsh when only `KSH_ARRAYS` is set, and SC1001 is never reported
   for `\=` and `\^` in zsh.
 - Some messages still use ShellCheck's name, for example SC1071 and the `-x` hint of SC1091.

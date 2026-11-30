@@ -293,6 +293,7 @@ makeParameters spec = params
     cfParams = CF.CFGParameters {
         CF.cfLastpipe = hasLastpipe params,
         CF.cfPipefail = hasPipefail params,
+        CF.cfNativeZsh = isNativeZsh params,
         -- In 'local' mode, sourced files are data-flow boundaries: their
         -- bodies are not inlined into the CFG (bounds memory on large
         -- mutually-sourcing trees). See CFG.cfSourceAsBoundary.
