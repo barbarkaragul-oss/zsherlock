@@ -33,7 +33,14 @@ where a message now lists zsh among the supported shells.
 
 Download a binary from the [releases](https://github.com/barbarkaragul-oss/zsherlock/releases)
 page: Linux (x86_64, aarch64, armv6hf, riscv64), macOS (x86_64, aarch64) and Windows (x86_64).
-Each binary archive contains the `zsherlock` program, its man page and the license.
+Each binary archive contains the `zsherlock` program, its man page and the license, and has
+its checksum next to it in a `.sha512sum` file.
+
+The programs are not signed with a certificate:
+- On Windows, an antivirus may hold or block a program it has not seen before. Norton 360
+  stopped zsherlock 0.2.0 and sent it in for analysis, without calling it a virus.
+- On macOS, Gatekeeper stops programs that were downloaded with a browser. Files downloaded
+  with `curl` don't get the mark it looks for.
 
 To build it yourself with [cabal](https://www.haskell.org/cabal/) (GHC 8.0 or newer), in the
 source folder:

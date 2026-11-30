@@ -1,3 +1,14 @@
+## Unreleased
+### Added
+- CI runs the packaged programs before a release can be drafted: on Linux
+  (x86_64, aarch64), macOS (x86_64, aarch64) and Windows (x86_64).
+  `test/programtest` checks the archive's checksum, unpacks it and compares
+  what the program prints for small scripts. Before, the builders only ran
+  `--version` (under QEMU or Wine where needed), and the macOS programs did
+  not run anywhere
+- README: the programs are not signed, and what that means on Windows and
+  macOS
+
 ## zsherlock v0.2.0
 zsherlock's first own zsh checks, for code that zsh accepts but that does the
 wrong thing. They were written for three bugs on adios-404's list that no tool

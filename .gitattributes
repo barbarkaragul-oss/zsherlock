@@ -1,0 +1,2 @@
+# Git for Windows checks text files out with \r\n, which Git Bash can't run
+test/programtest text eol=lf

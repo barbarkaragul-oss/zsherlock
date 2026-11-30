@@ -163,12 +163,62 @@ jobs:
           name: deploy
           path: deploy/
 
+  try_programs:
+    name: Try ${{ matrix.target }} (${{ matrix.runner }})
+    # Most programs are cross-compiled. The builders only run --version, under QEMU or
+    # Wine where needed, and the macOS programs not at all. Run what users download on
+    # each system GitHub has a runner for; linux.armv6hf and linux.riscv64 have none.
+    needs: package_binary
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      # If one system fails, we still want the status of the others
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux.x86_64
+            runner: ubuntu-latest
+          - target: linux.aarch64
+            runner: ubuntu-24.04-arm
+          - target: darwin.aarch64
+            runner: macos-latest
+          - target: darwin.aarch64
+            runner: macos-15
+          - target: darwin.x86_64
+            runner: macos-15-intel
+          - target: windows.x86_64
+            runner: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Download the packaged binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: deploy
+          path: deploy/
+
+      - name: Try the program
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          # .prepare_deploy names the Windows archive zsherlock-TAG.zip, without the target
+          if [ "$TARGET" = windows.x86_64 ]
+          then archives=(deploy/zsherlock-*.zip)
+          else archives=(deploy/zsherlock-*."$TARGET".tar.?z)
+          fi
+          test/programtest "${archives[@]}"
+
   release:
     name: Draft the release
-    # Only for version tags such as v0.1.0, and only when every test run passed. The job
-    # makes a draft; a person checks it and publishes it on GitHub.
+    # Only for version tags such as v0.1.0, and only when every test run passed and the
+    # programs worked on each system they are tried on. The job makes a draft; a person
+    # checks it and publishes it on GitHub.
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [package_binary, run_tests]
+    needs: [package_binary, run_tests, try_programs]
     runs-on: ubuntu-latest
     permissions:
       contents: write

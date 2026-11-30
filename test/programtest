@@ -1,0 +1,221 @@
+#!/usr/bin/env bash
+# Try a packaged zsherlock the way a user gets it: check the archive against its .sha512sum
+# file, unpack it, and run the program on small scripts whose results are known.
+# CI does this on each system it has a runner for (try_programs in .github/workflows/build.yml).
+# Usage: test/programtest ARCHIVE...
+# It has to work in macOS's bash 3.2 and in Git Bash on Windows.
+set -u
+
+[ $# -gt 0 ] || { echo "Usage: $0 ARCHIVE..." >&2; exit 2; }
+
+failures=0
+fail() {
+  echo "FAIL: $*" >&2
+  failures=$((failures + 1))
+}
+
+temp=$(mktemp -d) || exit 1
+trap 'rm -rf "$temp"' EXIT
+
+# expect NAME STATUS ARGUMENT...
+# Run the program with the arguments. Its exit status and output have to be the given
+# status and what is on standard input. $input is the file the program reads as its own.
+input=/dev/null
+expect() {
+  local name=$1 wanted=$2 status
+  shift 2
+  cat > "$temp/wanted"
+  "$program" "$@" > "$temp/output" 2>&1 < "$input"
+  status=$?
+  tr -d '\r' < "$temp/output" > "$temp/printed"   # Windows ends lines with \r\n
+  if [ "$status" -ne "$wanted" ]
+  then fail "$name: exit status $status instead of $wanted"
+  fi
+  diff "$temp/wanted" "$temp/printed" ||
+    fail "$name: the output differs (< expected, > printed)"
+}
+
+# expect_status NAME STATUS ARGUMENT...: the same for output that depends on the system
+expect_status() {
+  local name=$1 wanted=$2 status
+  shift 2
+  "$program" "$@" > "$temp/output" 2>&1 < /dev/null
+  status=$?
+  if [ "$status" -ne "$wanted" ]
+  then
+    fail "$name: exit status $status instead of $wanted"
+    cat "$temp/output"
+  fi
+}
+
+write_scripts() {
+  cat > case.zsh << 'EOF'
+#!/bin/zsh
+case $1 in
+  (start)
+    print starting
+    ;
+  (stop)
+    print stopping
+    ;;
+esac
+EOF
+  cat > shift.zsh << 'EOF'
+#!/bin/zsh
+shift (( CURRENT - 2 )) words
+EOF
+  cat > test.zsh << 'EOF'
+#!/bin/zsh
+old=$(git config user.name)
+if [ $old != $1 ]; then
+  print changed
+fi
+EOF
+  cat > fine.zsh << 'EOF'
+#!/bin/zsh
+# Türkçe “tırnak”: zsh does not split an unquoted variable
+dir=$1
+cp $dir/a $dir/b
+for f in $dir/*.zsh(.N); do print -r -- ${f:t:r} "ığüşöç"; done
+EOF
+  cat > broken.zsh << 'EOF'
+#!/bin/zsh
+if true; then
+  print a
+EOF
+  cat > words.sh << 'EOF'
+#!/bin/bash
+echo $1
+EOF
+  mkdir config rc
+  cat > config/.zshrc << 'EOF'
+setopt extended_glob
+shift (( n - 1 ))
+EOF
+  cat > main.zsh << 'EOF'
+#!/bin/zsh
+source ./lib.zsh
+print $from_lib
+EOF
+  echo 'from_lib=1' > lib.zsh
+  cp words.sh rc/words.sh
+  echo 'disable=SC2086' > rc/.shellcheckrc
+}
+
+try_program() {
+  local first
+  first=$("$program" --version < /dev/null | tr -d '\r' | head -n 1)
+  echo "$first"
+  case $first in
+    'zsherlock '[0-9]*' - shell script analysis tool with zsh support') ;;
+    *) fail "--version: $first" ;;
+  esac
+  expect_status --help 0 --help
+  expect_status --list-optional 0 --list-optional
+
+  expect 'a missing ;;' 1 --norc -f gcc case.zsh << 'EOF'
+case.zsh:6:3: warning: This runs as a subshell, not as a new case item. Did you forget ;; before it? [SC4001]
+EOF
+  expect 'arithmetic as an argument' 1 --norc -f gcc shift.zsh << 'EOF'
+shift.zsh:2:7: warning: In zsh, (( )) in an argument is a glob pattern, not arithmetic. Use $(( )) to pass the result. [SC4002]
+EOF
+  expect 'an empty operand in [ ]' 1 --norc -f gcc test.zsh << 'EOF'
+test.zsh:3:6: note: In zsh, an empty unquoted expansion disappears from [ ]. Double quote it to keep the operand. [SC2086]
+test.zsh:3:14: note: In zsh, an empty unquoted expansion disappears from [ ]. Double quote it to keep the operand. [SC2086]
+EOF
+  expect 'zsh with nothing wrong, not only ASCII' 0 --norc -f gcc fine.zsh < /dev/null
+  expect 'a syntax error' 1 --norc -f gcc broken.zsh << 'EOF'
+broken.zsh:2:1: error: Couldn't find 'fi' for this 'if'. [SC1046]
+broken.zsh:2:1: error: Couldn't parse this if expression. Fix to allow more checks. [SC1073]
+broken.zsh:4:1: error: Expected 'fi' matching previously mentioned 'if'. [SC1047]
+broken.zsh:4:1: error: Expected 'fi'. Fix any mentioned problems and try again. [SC1072]
+EOF
+  expect 'bash' 1 --norc -f gcc words.sh << 'EOF'
+words.sh:2:6: note: Double quote to prevent globbing and word splitting. [SC2086]
+EOF
+  expect 'a .zshrc' 1 --norc -f gcc config/.zshrc << 'EOF'
+config/.zshrc:2:7: warning: In zsh, (( )) in an argument is a glob pattern, not arithmetic. Use $(( )) to pass the result. [SC4002]
+EOF
+  expect 'a sourced file' 0 --norc -x -f gcc main.zsh < /dev/null
+  expect 'a .shellcheckrc' 0 -f gcc rc/words.sh < /dev/null
+  expect_status 'a missing file' 2 --norc no-such-file.zsh
+  input=case.zsh
+  expect 'standard input' 1 --norc -s zsh -f gcc - << 'EOF'
+-:6:3: warning: This runs as a subshell, not as a new case item. Did you forget ;; before it? [SC4001]
+EOF
+  input=/dev/null
+  expect '-f tty' 1 --norc --color=never case.zsh << 'EOF'
+
+In case.zsh line 6:
+  (stop)
+  ^----^ SC4001 (warning): This runs as a subshell, not as a new case item. Did you forget ;; before it?
+
+For more information:
+  https://github.com/barbarkaragul-oss/zsherlock/blob/main/doc/checks/SC4001.md -- This runs as a subshell, not as a...
+EOF
+  expect '-f diff' 1 --norc --color=never -f diff shift.zsh << 'EOF'
+--- a/shift.zsh
++++ b/shift.zsh
+@@ -1,2 +1,2 @@
+ #!/bin/zsh
+-shift (( CURRENT - 2 )) words
++shift $(( CURRENT - 2 )) words
+
+EOF
+  expect '-f json1' 1 --norc -f json1 case.zsh << 'EOF'
+{"comments":[{"file":"case.zsh","line":6,"endLine":6,"column":3,"endColumn":9,"level":"warning","code":4001,"message":"This runs as a subshell, not as a new case item. Did you forget ;; before it?","fix":null}]}
+EOF
+}
+
+check_sum() { # check_sum ARCHIVE: the .sha512sum file names it as ./ARCHIVE
+  cd "${1%/*}" || return
+  if command -v sha512sum > /dev/null
+  then sha512sum -c "${1##*/}.sha512sum"
+  else shasum -a 512 -c "${1##*/}.sha512sum"
+  fi
+}
+
+try_archive() {
+  local archive=$1 dir file
+  echo "== ${archive##*/}"
+  [ -f "$archive" ] || { fail "there is no $archive"; return; }
+  ( check_sum "$archive" ) || fail "the checksum of ${archive##*/}"
+  dir=$(mktemp -d "$temp/archive.XXXXXX") || exit 1
+  case $archive in
+    *.zip) unzip -q "$archive" -d "$dir" || { fail "can't unpack it"; return; }
+           program=$dir/zsherlock.exe ;;
+    *)     tar -xf "$archive" -C "$dir" || { fail "can't unpack it"; return; }
+           for program in "$dir"/zsherlock-*/zsherlock; do break; done ;;
+  esac
+  [ -x "$program" ] || { fail "there is no program in it"; return; }
+  for file in LICENSE.txt README.txt zsherlock.1
+  do [ -s "${program%/*}/$file" ] || fail "there is no $file in it"
+  done
+  if [ "$(uname -s)" = Darwin ]
+  then
+    # For the log only: the signature (macOS on ARM kills programs without one) and the
+    # oldest macOS the program says it runs on
+    codesign -dv "$program" 2>&1 | grep -E '^(Signature|Format)'
+    otool -l "$program" | grep -E '^ *(minos|version) ' | head -n 1
+  fi
+  mkdir "$dir/scripts" && cd "$dir/scripts" || exit 1
+  write_scripts
+  try_program
+  cd "$start" || exit 1
+}
+
+start=$PWD
+for archive
+do
+  case $archive in
+    /*) try_archive "$archive" ;;
+    *)  try_archive "$start/$archive" ;;
+  esac
+done
+
+if [ "$failures" -gt 0 ]
+then
+  echo "$failures failed" >&2
+  exit 1
+fi
+echo "All of it worked"
