@@ -23,6 +23,9 @@ where a message now lists zsh among the supported shells.
 - Completion functions, Oh My Zsh themes and powerlevel10k or spaceship
   configurations, with fewer of the false alarms that ShellCheck's bash rules give there
   (measured below).
+- Its own zsh checks catch a missing case separator when the next parenthesized pattern
+  parses as a subshell (SC4001) and grouped globs that look like a `shift` count or a
+  `return` or `exit` status (SC4002). Both have pages in [doc/checks](doc/checks/README.md).
 
 ## Install
 
@@ -88,24 +91,31 @@ publish for their branch and for ShellCheck master (`6e9ef7c`) forced to bash:
 |---|---:|---:|---:|
 | their 46 real bugs: a comment with the code they list, on the bug's lines | 37 | 37 | 16 |
 | files that stop parsing (SC1070, SC1072, SC1088 or SC1089) | 0 | 3 | 649 |
-| comments, all levels | 4,435 | 8,600 | 20,372 |
+| comments, all levels | 4,439 | 8,600 | 20,372 |
 
 - zsherlock points at the same 37 bugs as their branch. Of the other 9, their BUGS.md says
   that six were found while checking a warning, two are valid zsh that does the wrong thing,
   and one is an empty unquoted variable in `[ ]`, which ShellCheck's SC2086 catches in bash
   mode.
+- After reading their list, we wrote zsherlock's own checks for the two that are valid zsh
+  doing the wrong thing: SC4001 finds #23 and SC4002 finds #31, which makes 39 of 46. They
+  were written for these bugs, so they are not an independent test like the 37 above, and
+  `adios404.py` counts them apart, since their bugs.tsv gives no code for them. On zsherlock's
+  own corpora (2,562 files) the two checks give four warnings, and all four are real bugs: #23,
+  #31, #25 (where SC2317 already pointed at the next line) and one in zinit that is not on
+  their list.
 - They labelled 244 of their branch's warnings by hand. At the same place (file, line, column
   and code), zsherlock still gives all 11 they marked as real bugs and 67 of the 69 they marked
   correct but minor, and no longer gives 97 of the 164 they marked as false alarms.
 - On their 206 syntax snippets and their split of zsh's own tests, zsherlock has the same
   totals as their branch: 206 of 206, and 2,823 of 2,922 blocks agree with `zsh -n`.
 
-The bug list was compiled by adios-404, not by us, and the rules were not tuned to it: the
-commit of their corpus quoted here, `0a839f0`, is from 29 Nov 2026 at 16:26 (UTC+3), and
-zsherlock's last rule change, `c0c1a3b`, is from 01:56 that day. The files are not new to zsherlock. Its main
-corpus, whose samples its rules were written from, has 1,443 of them at the same commits
-(zsh, zsh-completions, zimfw and prezto) and 541 more Oh My Zsh files at an earlier commit;
-its holdout has 26.
+The bug list was compiled by adios-404, not by us, and apart from SC4001 and SC4002 the rules
+were not tuned to it: the commit of their corpus quoted here, `0a839f0`, is from 29 Nov 2026
+at 16:26 (UTC+3), and the last rule change before those two, `c0c1a3b`, is from 01:56 that
+day. The files are not new to zsherlock. Its main corpus, whose samples its rules were
+written from, has 1,443 of them at the same commits (zsh, zsh-completions, zimfw and prezto)
+and 541 more Oh My Zsh files at an earlier commit; its holdout has 26.
 
 `zsh-eval/adios404.py CORPUS_REPO WORKDIR BINARY` reproduces zsherlock's figures above: the
 run, the bugs and the labels. `--syntax` adds the syntax figures, and `--overlap

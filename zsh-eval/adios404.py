@@ -26,6 +26,8 @@ What it prints:
     and for ShellCheck forced to bash;
   - for each of the 46 bugs, whether zsherlock gives the code their bugs.tsv lists, with the
     comment's first line on a line BUGS.md names, and for each miss BUGS.md's own reason;
+    then, counted apart, the bugs with no code in bugs.tsv that zsherlock's own checks were
+    written for (OWN_CHECKS below);
   - which of their hand-labelled branch warnings zsherlock still gives (same file, line,
     column and code), by their label.
 Each run is ZSHERLOCK --norc -s zsh -f json1 --files-from LIST from the list's source folder,
@@ -55,6 +57,12 @@ URL = re.compile(r"https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\Z")
 COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 # A user's SHELLCHECK_OPTS (for example -e SC2034) would change the counts.
 ENV = {k: v for k, v in os.environ.items() if k != "SHELLCHECK_OPTS"}
+# bugs.tsv gives no code ("-") for the bugs no tool caught before. zsherlock's own checks were
+# written for two of them, after reading the list. This table, not adios-404's data, names
+# their codes, the line bugs.tsv gives, and the line the warning must start on. For #23,
+# bugs.tsv gives line 641, a ";" that ends only the command before it and not the case item, so
+# zsh runs the "(create-iptun)" on line 644 as a command; SC4001 points there.
+OWN_CHECKS = {23: ("SC4001", 641, 644), 31: ("SC4002", 137, 137)}
 
 
 def die(message):
@@ -268,6 +276,24 @@ def bugs(repo, work):
           f"{sum(r['branch'] == 'yes' for r in tsv)}, ShellCheck -s bash {sum(r['master'] == 'same warning' for r in tsv)}")
     for reason, count in reasons.most_common():
         print(f"  missed {count}, BUGS.md says for their branch: {reason}")
+    own = 0
+    print(f"\nbugs.tsv gives no code for {sum(r['code'] == '-' for r in tsv)} bugs. zsherlock's own checks "
+          f"for {len(OWN_CHECKS)} of them, counted apart (the codes and lines are zsherlock's):")
+    for r in tsv:
+        n = int(r["n"])
+        if n not in OWN_CHECKS:
+            continue
+        code, listed, expected = OWN_CHECKS[n]
+        if r["code"] != "-" or int(r["line"]) != listed:
+            die(f"bug {n}: OWN_CHECKS no longer fits bugs.tsv")
+        near = [c for c in by_file[r["set"], norm(r["file"])] if c["line"] == expected]
+        hit = any(f"SC{c['code']}" == code for c in near)
+        own += hit
+        found = ",".join(sorted({f"SC{c['code']}@{c['line']}" for c in near})) or "-"
+        print(f"  {n:2} {'yes' if hit else ' - '}  {code} on line {expected} (bugs.tsv: {listed})  "
+              f"{r['file']}  zsherlock: {found}")
+    print(f"zsherlock's own checks point at {own} of {len(OWN_CHECKS)}; with the {hits} above, "
+          f"{hits + own} of {len(tsv)}")
 
 
 def labels(repo, work):
