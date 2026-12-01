@@ -2724,6 +2724,8 @@ prop_checkZshEmptyTestOperands9 =
     ]
   where
     specialTest name = "#!/bin/zsh\n[ $" ++ name ++ " -eq 0 ]"
+prop_checkZshEmptyTestOperands10 =
+    verifyNot checkZshEmptyTestOperands "#!/bin/zsh\nbuiltin float n; [ $n = 0 ]"
 
 checkZshEmptyTestOperands :: Parameters -> Token -> Writer [TokenComment] ()
 checkZshEmptyTestOperands params (T_Condition _ SingleBracket _ condition)
@@ -3206,6 +3208,8 @@ checkUnassignedReferences' includeGlobals params t = warnings
 prop_checkGlobsAsOptions1 = verify checkGlobsAsOptions "rm *.txt"
 prop_checkGlobsAsOptionsZsh1 = verifyNot checkGlobsAsOptions "#!/bin/zsh\nnoglob rm *"
 prop_checkGlobsAsOptionsZsh2 = verify checkGlobsAsOptions "#!/bin/zsh\nrm *"
+prop_checkGlobsAsOptionsZsh3 = verify checkGlobsAsOptions "#!/bin/zsh -f\nrm *"
+prop_checkGlobsAsOptionsZsh4 = verifyNot checkGlobsAsOptions "#!/bin/zsh\nunsetopt GLOB\nrm *"
 prop_checkGlobsAsOptions2 = verify checkGlobsAsOptions "ls ??.*"
 prop_checkGlobsAsOptions3 = verifyNot checkGlobsAsOptions "rm -- *.txt"
 prop_checkGlobsAsOptions4 = verifyNot checkGlobsAsOptions "*.txt"
@@ -5699,6 +5703,8 @@ prop_checkExtraMaskedReturns38 = verifyTree checkExtraMaskedReturns "x=$(time ti
 prop_checkExtraMaskedReturns39 = verifyNotTree checkExtraMaskedReturns "eval \"$(false || echo exit 42)\""
 prop_checkExtraMaskedReturns40 = verifyNotTree checkExtraMaskedReturns "eval \"$(git rev-parse --parseopt -- \"$@\" || echo exit $?)\""
 prop_checkExtraMaskedReturns41 = verifyTree checkExtraMaskedReturns "true \"$(false || cat)\""
+prop_checkExtraMaskedReturnsZsh1 = verifyTree checkExtraMaskedReturns "#!/bin/zsh\nset +o pipefail\nmake | cat"
+prop_checkExtraMaskedReturnsZsh2 = verifyNotTree checkExtraMaskedReturns "#!/bin/zsh\nsetopt PIPE_FAIL\nmake | cat"
 
 checkExtraMaskedReturns params t =
     runNodeAnalysis findMaskingNodes params (removeTransparentCommands t)
@@ -5873,6 +5879,8 @@ prop_checkOverwrittenExitCode13 = verifyNot checkOverwrittenExitCode "read -r x;
 prop_checkOverwrittenExitCode14 = verifyNot checkOverwrittenExitCode "x; echo $! > pid; [ $? -eq 0 ]"
 prop_checkOverwrittenExitCode15 = verifyNot checkOverwrittenExitCode "x; printf \"%s\" \"$passwd\" >> /etc/passwd; [ $? -gt 0 ]"
 prop_checkOverwrittenExitCode16 = verifyNot checkOverwrittenExitCode "x & echo $! > /var/something/pid; [ $? -eq 0 ] || ..."
+prop_checkOverwrittenExitCodeZsh1 = verifyCodes checkOverwrittenExitCode [2320] "#!/bin/zsh\nx; builtin printf '%d' $?; [ $? -eq 0 ]"
+prop_checkOverwrittenExitCodeZsh2 = verifyNot checkOverwrittenExitCode "#!/bin/zsh\nx; command printf '%d' $? > log; [ $? -eq 0 ]"
 checkOverwrittenExitCode params t =
     case t of
         T_DollarBraced id _ val | getLiteralString val == Just "?" -> check id
@@ -6010,6 +6018,8 @@ prop_checkPlusEqualsNumber11 = verify checkPlusEqualsNumber "#!/bin/zsh\nlocal m
 prop_checkPlusEqualsNumber12 = verifyNot checkPlusEqualsNumber "#!/bin/zsh\nCURSOR+=1"
 prop_checkPlusEqualsNumber13 = verify checkPlusEqualsNumber "#!/bin/bash\nCURSOR+=1"
 prop_checkPlusEqualsNumber14 = verify checkPlusEqualsNumber "#!/bin/zsh\nTMOUT=600\nTMOUT+=300"
+prop_checkPlusEqualsNumberZsh15 = verifyNot checkPlusEqualsNumber "#!/bin/zsh\nbuiltin integer n=0; n+=1"
+prop_checkPlusEqualsNumberZsh16 = verify checkPlusEqualsNumber "#!/bin/zsh\ncommand integer n=0; n+=1"
 checkPlusEqualsNumber params t =
     case t of
         T_Assignment id Append var _ word -> sequence_ $ do

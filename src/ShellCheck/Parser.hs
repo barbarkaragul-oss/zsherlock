@@ -2693,6 +2693,9 @@ prop_readZshTimeAfterAssignment3 = isOk readScript "#!/bin/zsh\ntime a=1 make\n>
 prop_readZshTimeAfterAssignment4 = isOk readScript "#!/bin/zsh\na=1 command time make\na=1 'time' make"
 prop_readZshTimeAfterAssignment5 = isOk readScript "#!/bin/bash\nMAKEFLAGS='' time make"
 prop_readZshTimeAfterAssignment6 = isOk readScript "#!/bin/zsh\na=1 \\time make"
+prop_readZshBuiltinDeclaration = isOk readScript "#!/bin/zsh\nbuiltin integer n=1\nbuiltin float x=1.5"
+prop_readZshPrivateDeclaration = isOk readScript "#!/bin/zsh\nprivate -a items=(one two)"
+prop_readZshNocorrectDeclaration = isOk readScript "#!/bin/zsh\nnocorrect typeset -a items=(one two)"
 readSimpleCommand = called "simple command" $ do
     prefix <- option [] readCmdPrefix
     skipAnnotationAndWarn
