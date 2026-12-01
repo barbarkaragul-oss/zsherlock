@@ -85,7 +85,7 @@ stage_reference() {
 }
 stage_speed() {
   # Runs outside Docker, one process per file, the two builds alternating file by file.
-  # The heaviest zsh files need about 1.5 GB of memory.
+  # The heaviest zsh files need about 2 GB of memory.
   [ -x "$WORK/bin/reference" ] || { echo "no reference build yet, run the reference stage" >&2; exit 1; }
   python3 -I "$HERE/speed.py" sample "$WORK/bash.list" "$WORK/out/speed-bash.list" 1500
   python3 -I "$HERE/speed.py" ab "$WORK/out/speed-zsh-main" "$WORK/bin/reference" "-s zsh" \
