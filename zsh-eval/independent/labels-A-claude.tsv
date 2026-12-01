@@ -1,0 +1,201 @@
+item	class	reason
+A-1	minor	-
+A-2	minor	-
+A-3	minor	-
+A-4	minor	-
+A-5	false	key of an associative array
+A-6	minor	-
+A-7	minor	-
+A-8	minor	-
+A-9	false	code for ztr test
+A-10	minor	-
+A-11	minor	-
+A-12	minor	-
+A-13	minor	-
+A-14	minor	-
+A-15	false	set by fzf's completion
+A-16	minor	-
+A-17	minor	-
+A-18	false	used by name in _describe
+A-19	false	key of an associative array
+A-20	false	$@[-2] is one element
+A-21	minor	-
+A-22	minor	-
+A-23	false	set by another test file
+A-24	minor	-
+A-25	false	set by another test file
+A-26	real	the * branch above it catches everything
+A-27	false	used by name in _describe
+A-28	minor	-
+A-29	minor	-
+A-30	minor	-
+A-31	minor	-
+A-32	minor	-
+A-33	minor	-
+A-34	minor	-
+A-35	false	zsh runs READNULLCMD for <file |
+A-36	minor	-
+A-37	false	read by zsh-syntax-highlighting
+A-38	minor	-
+A-39	minor	-
+A-40	false	key of an associative array
+A-41	minor	-
+A-42	minor	-
+A-43	false	a name, not arithmetic
+A-44	minor	-
+A-45	minor	-
+A-46	minor	-
+A-47	minor	-
+A-48	minor	-
+A-49	real	the quotes end the string, so the text loses them
+A-50	minor	-
+A-51	minor	-
+A-52	false	zsh runs READNULLCMD for <file |
+A-53	real	the specs contain spaces and are split
+A-54	real	the quotes end the string, so the text loses them
+A-55	minor	-
+A-56	minor	-
+A-57	minor	-
+A-58	false	single quotes would break it: the local is gone when the trap runs
+A-59	minor	-
+A-60	false	set in a config file
+A-61	real	CURRENT without $ is never 3
+A-62	minor	-
+A-63	false	=grep is the path of grep
+A-64	minor	-
+A-65	false	called by trap
+A-66	minor	-
+A-67	minor	-
+A-68	minor	-
+A-69	minor	-
+A-70	minor	-
+A-71	minor	-
+A-72	false	read by ztr
+A-73	false	used by name in _describe
+A-74	minor	-
+A-75	false	used by name in _describe
+A-76	false	zsh runs READNULLCMD for <file |
+A-77	false	set by the test framework
+A-78	minor	-
+A-79	minor	-
+A-80	minor	-
+A-81	minor	-
+A-82	minor	-
+A-83	minor	-
+A-84	false	a computed name that other code calls
+A-85	false	zsh runs READNULLCMD for <file |
+A-86	minor	-
+A-87	minor	-
+A-88	minor	-
+A-89	minor	-
+A-90	minor	-
+A-91	minor	-
+A-92	minor	-
+A-93	minor	-
+A-94	minor	-
+A-95	minor	-
+A-96	minor	-
+A-97	false	key of an associative array
+A-98	minor	-
+A-99	false	IFS is newline here
+A-100	false	set by another test file
+A-101	real	a pattern is missing after in; zsh -n fails
+A-102	minor	-
+A-103	false	_alternative runs it
+A-104	minor	-
+A-105	minor	-
+A-106	false	code for ztr test
+A-107	minor	-
+A-108	false	key of an associative array
+A-109	false	used by name in _describe
+A-110	minor	-
+A-111	minor	-
+A-112	false	used by name in _describe
+A-113	real	a stray backslash ends up in -W
+A-114	false	used in the flags of a parameter expansion
+A-115	minor	-
+A-116	false	read by a plugin
+A-117	real	a comma instead of a semicolon
+A-118	minor	-
+A-119	false	used by name in _describe
+A-120	minor	-
+A-121	minor	-
+A-122	false	turns the array into a string
+A-123	minor	-
+A-124	false	used by name in _describe
+A-125	minor	-
+A-126	minor	-
+A-127	minor	-
+A-128	false	used in the code for ztr test
+A-129	minor	-
+A-130	minor	-
+A-131	minor	-
+A-132	minor	-
+A-133	false	used by name in _describe
+A-134	minor	-
+A-135	minor	-
+A-136	minor	-
+A-137	minor	-
+A-138	minor	-
+A-139	false	used by name in _describe
+A-140	minor	-
+A-141	minor	-
+A-142	minor	-
+A-143	minor	-
+A-144	minor	-
+A-145	minor	-
+A-146	real	organisations twice, organizations is missing
+A-147	false	used by name in _describe
+A-148	minor	-
+A-149	minor	-
+A-150	minor	-
+A-151	minor	-
+A-152	minor	-
+A-153	false	set by another test file
+A-154	false	used by name in _describe
+A-155	minor	-
+A-156	minor	-
+A-157	minor	-
+A-158	minor	-
+A-159	false	applies to the caller's loop in zsh
+A-160	real	the quotes end the string, so the text loses them
+A-161	minor	-
+A-162	false	$ is escaped for sed
+A-163	minor	-
+A-164	false	the argument is optional
+A-165	false	used by name in _describe
+A-166	minor	-
+A-167	minor	-
+A-168	false	used by name in _describe
+A-169	false	the argument is optional
+A-170	false	a name, not arithmetic
+A-171	false	used by name in _describe
+A-172	minor	-
+A-173	false	key of an associative array
+A-174	false	used by name in _describe
+A-175	minor	-
+A-176	false	used by name in _describe
+A-177	real	return takes one number
+A-178	real	the specs contain spaces and are split
+A-179	false	used by name in _describe
+A-180	minor	-
+A-181	false	read by zsh-autosuggestions
+A-182	false	read by the plugin under test
+A-183	minor	-
+A-184	false	key of an associative array
+A-185	minor	-
+A-186	false	called by the shell on SIGHUP
+A-187	false	the test is about bare quotes
+A-188	minor	-
+A-189	minor	-
+A-190	minor	-
+A-191	minor	-
+A-192	false	used by name in _describe
+A-193	real	a brace expansion without its }
+A-194	minor	-
+A-195	false	used by name in _describe
+A-196	minor	-
+A-197	minor	-
+A-198	false	text in an assignment, not a glob
+A-199	minor	-
+A-200	false	set by another test file

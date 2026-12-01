@@ -356,26 +356,32 @@ prop_zshFlags1 = zshFlags "j:@:l:3::0:)name" == ("jl", "name")
 zshFlagLetters = fst . zshFlags
 
 -- The flag letters and the text after the closing )
-zshFlags s =
+zshFlags s = let (flags, after) = zshFlagsWithArguments s in (map fst flags, after)
+
+zshFlagsWithArguments s =
     case s of
         ')':rest -> ([], rest)
         c:rest | c `elem` "gjlrsIZ_" ->
-            let (letters, after) = zshFlags (skipArguments (argumentCount c) rest)
-            in (c : letters, after)
+            let (args, remaining) = argumentsFor (argumentCount c) rest
+                (flags, after) = zshFlagsWithArguments remaining
+            in ((c, args) : flags, after)
         c:rest ->
-            let (letters, after) = zshFlags rest
-            in (c : letters, after)
+            let (flags, after) = zshFlagsWithArguments rest
+            in ((c, []) : flags, after)
         [] -> ([], [])
   where
     -- l and r take up to three, as in l:3::0:
     argumentCount c = if c `elem` "lr" then 3 else 1 :: Int
-    skipArguments n rest =
+    argumentsFor n rest =
         case rest of
             open:more ->
                 let close = fromMaybe open $ lookup open [('(', ')'), ('[', ']'), ('{', '}'), ('<', '>')]
-                    after = drop 1 $ dropWhile (/= close) more
-                in if n > 1 && take 1 after == [open] then skipArguments (n-1) after else after
-            [] -> []
+                    (arg, end) = break (== close) more
+                    after = drop 1 end
+                    (args, remaining) = if n > 1 && take 1 after == [open]
+                        then argumentsFor (n-1) after else ([], after)
+                in (arg : args, remaining)
+            [] -> ([], [])
 
 -- Is it certain that this word will becomes multiple words?
 willBecomeMultipleArgs t = willConcatInAssignment t || f t

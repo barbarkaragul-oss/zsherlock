@@ -43,6 +43,7 @@ import Data.Functor.Identity
 import qualified Data.Graph.Inductive.Graph as G
 import Data.List
 import Data.Maybe
+import Data.Monoid (Any(..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
@@ -361,7 +362,14 @@ prop_checkGrepRe20 = verifyNot checkGrepRe "grep --fixed-strings 'Foo*' file"
 prop_checkGrepRe21 = verifyNot checkGrepRe "grep -o 'x*' file"
 prop_checkGrepRe22 = verifyNot checkGrepRe "grep --only-matching 'x*' file"
 prop_checkGrepRe23 = verifyNot checkGrepRe "grep '.*' file"
+prop_checkGrepReZsh1 = verifyNot checkGrepRe "#!/bin/zsh\ngit branch | grep '* '; foo | grep \\* | grep -v '^*'"
+prop_checkGrepReZsh2 = verify checkGrepRe "#!/bin/zsh\ngrep '*foo*' file"
+prop_checkGrepReZsh3 = verify checkGrepRe "#!/bin/bash\ngit branch | grep '* '"
 
+prop_checkGrepReZshExtendedStar = verifyCodes checkGrepRe
+    "#!/bin/zsh\ngrep -E '^*' file" [2063]
+prop_checkGrepReZshPerlStar = verifyCodes checkGrepRe
+    "#!/bin/zsh\ngrep --perl-regexp '*' file" [2063]
 checkGrepRe = CommandCheck (Basename "grep") check where
     check cmd = f cmd (arguments cmd)
     -- --regex=*(extglob) doesn't work. Fixme?
@@ -384,7 +392,10 @@ checkGrepRe = CommandCheck (Basename "grep") check where
 
         unless (any (`elem` flags) grepGlobFlags) $ do
             let string = concat $ oversimplify re
-            if isConfusedGlobRegex string then
+            isZsh <- asks $ (== Zsh) . shellType
+            if isZsh && not (any (`elem` flags) otherRegexModes) && isLiteralStar string then
+                return ()
+              else if isConfusedGlobRegex string then
                 warn (getId re) 2063 "Grep uses regex, but this looks like a glob."
               else sequence_ $ do
                 char <- getSuspiciousRegexWildcard string
@@ -392,6 +403,9 @@ checkGrepRe = CommandCheck (Basename "grep") check where
                     "Note that unlike globs, " ++ [char] ++ "* here matches '" ++ [char, char, char] ++ "' but not '" ++ wordStartingWith char ++ "'."
       where
         flags = map snd $ getAllFlags cmd
+        otherRegexModes = ["E", "extended-regexp", "P", "perl-regexp"]
+        -- BRE treats a leading star as literal. ERE and PCRE do not.
+        isLiteralStar s = s == "*" || any (`isPrefixOf` s) ["* ", "^*"]
         grepGlobFlags = ["fixed-strings", "F", "include", "exclude", "exclude-dir", "o", "only-matching"]
 
     wordStartingWith c =
@@ -486,19 +500,51 @@ prop_checkTrapQuotes16 = verify checkTrapQuotes "f() { readonly num=1; }; trap \
 prop_checkTrapQuotes17 = verify checkTrapQuotes "readonly -f num; trap \"echo $num\" ERR"
 prop_checkTrapQuotes18 = verifyNot checkTrapQuotes "builtin readonly num; trap \"echo $num\" ERR"
 prop_checkTrapQuotes19 = verify checkTrapQuotes "f() { local -r num; }; f; trap \"echo $num\" ERR"
+prop_checkTrapQuotesZsh1 = verifyNot checkTrapQuotes "#!/bin/zsh\nf() { local tmp=$1; trap \"rm $tmp\" EXIT; }"
+prop_checkTrapQuotesZsh2 = verify checkTrapQuotes "#!/bin/zsh\ntrap \"rm $tmp\" EXIT"
+prop_checkTrapQuotesZsh3 = verify checkTrapQuotes "#!/bin/zsh\nf() { local tmp=$1; trap \"rm $tmp\" INT; }"
+prop_checkTrapQuotesZsh4 = verify checkTrapQuotes "#!/bin/bash\nf() { local tmp=$1; trap \"rm $tmp\" EXIT; }"
+prop_checkTrapQuotesZshMixed = verifyNot checkTrapQuotes
+    "#!/bin/zsh\nf() { local tmp=$1; trap \"rm $tmp\" EXIT INT; }"
 prop_checkTrapQuotes20 = verifyNot checkTrapQuotes "f() { declare -gr num; }; f; trap \"echo $num\" ERR"
-checkTrapQuotes = CommandCheck (Exactly "trap") (f . arguments) where
+prop_checkTrapQuotesZsh5 = verifyNot checkTrapQuotes "#!/bin/zsh\ntrap \"rmdir ${(qqq)dir} 2>/dev/null; return 1\" INT"
+prop_checkTrapQuotesZsh6 = verify checkTrapQuotes "#!/bin/zsh\ntrap \"rmdir ${(f)dir}\" INT"
+prop_checkTrapQuotesZsh7 = verify checkTrapQuotes "#!/bin/zsh\ntrap \"rmdir $dir\" INT"
+prop_checkTrapQuotesZshSeparateExpansions = verifyCodes checkTrapQuotes
+    "#!/bin/zsh\ntrap \"print -r -- ${(q)file} $phase\" INT" [2064]
+prop_checkTrapQuotesZshJoinedQuote = verifyNot checkTrapQuotes
+    "#!/bin/zsh\ntrap \"x=( ${(j< >)${(@q+)list}} )\" INT"
+prop_checkTrapQuotesZshNestedQuote = verifyCodes checkTrapQuotes
+    "#!/bin/zsh\ntrap \"print -r -- ${mode:-${(q)file}$phase}\" INT" [2064]
+checkTrapQuotes = CommandCheck (Exactly "trap") check where
+    check t = do
+        params <- ask
+        unless (isZshFunctionExit params t) $ f (arguments t)
+    -- zsh: an EXIT trap that's set in a function runs after the function, when
+    -- its local variables are gone
+    isZshFunctionExit params t = shellType params == Zsh
+        && any isFunction (NE.toList $ getPath (parentMap params) t)
+        && any ((`elem` [Just "EXIT", Just "0"]) . getLiteralString) (drop 1 $ arguments t)
     f (x:_) = checkTrap x
     f _ = return ()
     checkTrap (T_NormalWord _ [T_DoubleQuoted _ rs]) = mapM_ checkExpansions rs
     checkTrap _ = return ()
+    -- Quote flags on this expansion can intentionally insert a value now.
+    -- Another expansion, including one in the same action, needs its own check.
+    isZshQuoted word =
+        case concat $ oversimplify word of
+            '(':rest -> 'q' `elem` zshFlagLetters rest || case getWordParts word of
+                -- ${(j< >)${(q)list}}
+                [T_Literal _ flags, T_DollarBraced _ _ inner] -> ")" `isSuffixOf` flags && isZshQuoted inner
+                _ -> False
+            _ -> False
     warning id = warn id 2064 "Use single quotes, otherwise this expands now rather than when signalled."
     checkExpansions (T_DollarExpansion id _) = warning id
     checkExpansions (T_Backticked id _) = warning id
     checkExpansions (T_DollarBraced id _ word) = do
         params <- ask
         let name = concat $ oversimplify word
-        unless (isVariableName name && isReadonly params id name) $
+        unless (shellType params == Zsh && isZshQuoted word || isVariableName name && isReadonly params id name) $
             warning id
     checkExpansions (T_DollarArithmetic id _) = warning id
     checkExpansions _ = return ()
@@ -1047,16 +1093,39 @@ getSingleUnmodifiedBracedString word =
 prop_checkAliasesUsesArgs1 = verify checkAliasesUsesArgs "alias a='cp $1 /a'"
 prop_checkAliasesUsesArgs2 = verifyNot checkAliasesUsesArgs "alias $1='foo'"
 prop_checkAliasesUsesArgs3 = verify checkAliasesUsesArgs "alias a=\"echo \\${@}\""
-checkAliasesUsesArgs = CommandCheck (Exactly "alias") (f . arguments)
+prop_checkAliasesUsesArgsZsh1 = verifyNot checkAliasesUsesArgs "#!/bin/zsh\nalias a=\"ps | awk '{print \\$1}'\" b='x | awk '\"'\"'{print $1}'\"'\""
+prop_checkAliasesUsesArgsZsh2 = verifyNot checkAliasesUsesArgs "#!/bin/zsh\nalias a='f() { foo \"$1\" }; f'"
+prop_checkAliasesUsesArgsZsh3 = verify checkAliasesUsesArgs "#!/bin/zsh\nalias a='cp $1 /a'"
+prop_checkAliasesUsesArgsZsh4 = verify checkAliasesUsesArgs "#!/bin/zsh\nalias a='awk \"{print $1}\"'"
+prop_checkAliasesUsesArgsZsh5 = verify checkAliasesUsesArgs "#!/bin/bash\nalias a=\"ps | awk '{print \\$1}'\""
+prop_checkAliasesUsesArgsZshCallOutsideFunction = verify checkAliasesUsesArgs
+    "#!/bin/zsh\nalias a='f() { print -- \"$1\"; }; f \"$1\"'"
+prop_checkAliasesUsesArgsZshAnonymousArguments = verify checkAliasesUsesArgs
+    "#!/bin/zsh\nalias a='() { print -- \"$1\"; } \"$1\"'"
+checkAliasesUsesArgs = CommandCheck (Exactly "alias") (mapM_ checkArg . arguments)
   where
     re = mkRegex "\\$\\{?[0-9*@]"
-    f = mapM_ checkArg
-    checkArg arg =
-        let string = getLiteralStringDef "_" arg in
-            when ('=' `elem` string && string `matches` re) $
-                err (getId arg) 2142
-                    "Aliases can't use positional parameters. Use a function."
+    checkArg arg = do
+        isZsh <- asks $ (== Zsh) . shellType
+        let text = getLiteralStringDef "_" arg
+        case break (== '=') text of
+            (_, '=':code) | if isZsh then code `matches` re && usesCallerArgs code else text `matches` re ->
+                err (getId arg) 2142 "Aliases can't use positional parameters. Use a function."
+            _ -> return ()
 
+    usesCallerArgs code = fromMaybe True $ do
+        script <- parseZshFragment code
+        let parents = getParentTree script
+            usesArgs t@(T_DollarBraced _ _ body) =
+                let ref = getBracedReference $ concat $ oversimplify body
+                    path = NE.toList $ getPath parents t
+                in (ref `elem` ["@", "*"] || not (null ref) && all isDigit ref)
+                    && not (any hasOwnArgs $ zip path $ drop 1 path)
+            usesArgs _ = False
+            hasOwnArgs (_, T_Function {}) = True
+            hasOwnArgs (child, T_AnonymousFunction _ _ body) = getId child == getId body
+            hasOwnArgs _ = False
+        return . getAny . snd $ evalRWS (doAnalysis (tell . Any . usesArgs) script) () ()
 
 prop_checkAliasesExpandEarly1 = verify checkAliasesExpandEarly "alias foo=\"echo $PWD\""
 prop_checkAliasesExpandEarly2 = verifyNot checkAliasesExpandEarly "alias -p"
@@ -1065,6 +1134,8 @@ prop_checkAliasesExpandEarly4 = verifyNot checkAliasesExpandEarly "#!/bin/zsh\na
 prop_checkAliasesExpandEarly5 = verify checkAliasesExpandEarly "#!/bin/zsh\nalias here=\"cd $PWD\""
 prop_checkAliasesExpandEarly6 = verify checkAliasesExpandEarly "#!/bin/zsh\nalias now=\"echo $(date)\""
 prop_checkAliasesExpandEarly7 = verifyNot checkAliasesExpandEarly "#!/bin/zsh\nfor ft in pdf txt; do alias -s $ft=open; done"
+prop_checkAliasesExpandEarlyZsh9 = verifyNot checkAliasesExpandEarly "#!/bin/zsh\nalias x=\"${0:A:h}/x.zsh\""
+prop_checkAliasesExpandEarlyZsh10 = verify checkAliasesExpandEarly "#!/bin/zsh\nalias x=\"foo $1\""
 prop_checkAliasesExpandEarly8 = verify checkAliasesExpandEarly "#!/bin/bash\nalias ai=\"sudo $apt_pref install\""
 checkAliasesExpandEarly = CommandCheck (Exactly "alias") (f . arguments)
   where
@@ -1093,8 +1164,9 @@ checkAliasesExpandEarly = CommandCheck (Exactly "alias") (f . arguments)
             T_DollarArithmetic {} -> True
             T_DollarBraced _ _ l -> changingVariable . getBracedReference . concat $ oversimplify l
             _ -> False
+    -- $0 is the file that's being read, which is gone later
     changingVariable name =
-        all isDigit name || name `elem` ["@", "*", "#", "?", "!", "$", "-", "_", "argv", "ARGC",
+        all isDigit name && name /= "0" || name `elem` ["@", "*", "#", "?", "!", "$", "-", "_", "argv", "ARGC",
             "PWD", "OLDPWD", "RANDOM", "SECONDS", "EPOCHSECONDS", "EPOCHREALTIME", "LINENO",
             "HISTCMD", "status", "pipestatus"]
 
@@ -1231,6 +1303,8 @@ prop_checkWhileGetoptsCase5 = verifyNot checkWhileGetoptsCase "while getopts 'a:
 prop_checkWhileGetoptsCase6 = verifyNot checkWhileGetoptsCase "while getopts 'a:b' x; do case $y in a) foo;; esac; done"
 prop_checkWhileGetoptsCase7 = verifyNot checkWhileGetoptsCase "while getopts 'a:b' x; do case x$x in xa) foo;; xb) foo;; esac; done"
 prop_checkWhileGetoptsCase8 = verifyNot checkWhileGetoptsCase "while getopts 'a:b' x; do x=a; case $x in a) foo;; esac; done"
+prop_checkWhileGetoptsCaseZsh1 = verifyNot checkWhileGetoptsCase "#!/bin/zsh\nwhile getopts 'ab' x; do case $x in a) foo;; +a) bar;; b) baz;; \\?) x;; esac; done"
+prop_checkWhileGetoptsCaseZsh2 = verify checkWhileGetoptsCase "#!/bin/zsh\nwhile getopts 'ab' x; do case $x in a) foo;; +c) bar;; b) baz;; \\?) x;; esac; done"
 checkWhileGetoptsCase = CommandCheck (Exactly "getopts") f
   where
     f :: Token -> Analysis
@@ -1256,13 +1330,18 @@ checkWhileGetoptsCase = CommandCheck (Exactly "getopts") f
 
     check :: Id -> [String] -> Id -> [(CaseType, [Token], [Token])] -> Analysis
     check optId opts id list = do
+            isZsh <- asks $ (== Zsh) . shellType
             unless (Nothing `M.member` handledMap) $ do
                 mapM_ (warnUnhandled optId id) $ catMaybes $ M.keys notHandled
 
                 unless (any (`M.member` handledMap) [Just "*",Just "?"]) $
                     warn id 2220 "Invalid flags are not handled. Add a *) case."
 
-            mapM_ warnRedundant $ M.toList notRequested
+            -- zsh: +x gives the option as +x
+            let isPlus (key, _) = isZsh && case key of
+                    Just ('+':option@[_]) -> option `elem` opts
+                    _ -> False
+            mapM_ warnRedundant $ filter (not . isPlus) $ M.toList notRequested
 
         where
             handledMap = M.fromList (concatMap getHandledStrings list)

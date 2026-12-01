@@ -1,3 +1,59 @@
+## Unreleased
+Far fewer false alarms in zsh code, the first step towards v1.0. The rules
+came from three waves: what was known from the old corpora (written before
+anyone had read the new one), then half A of a new corpus, then what was left
+in all of these. bash and sh output is the same as before on all 9,221 files.
+Written and reviewed by Claude and Codex, with the maintainer's approval at
+each step.
+
+How much it helps, measured on 79 zsh projects that were chosen by a fixed
+rule without reading them, and split into halves A and B:
+- Before: of 200 random warnings that v0.2.1 gives on half A, 32.5% were false
+  alarms by Claude's labels and 37.5% by Codex's, made without seeing each
+  other's (kappa 0.70)
+- The first wave, frozen before anyone had read half A: 26.0% and 32.6% of
+  those it still gives
+- Now 3.9% and 6.2% of those it still gives (129 of the 200). The rules come
+  from that half, so these figures are too good. For projects that nobody has
+  read, half B decides, which stays closed until v1.0
+- The two old samples of 100 warnings, with 33% and 47% false alarms: 4.5% and
+  11.1% of those it still gives
+- Half A went from 1,263 warnings to 754, and the two old corpora from 5,864 to
+  3,510. All warnings that both labelled as real are still given
+- adios-404's findings: 40 of 46, as before. Of the 164 warnings that they marked
+  as false alarms on their own corpus, 146 are no longer given (97 with v0.2.1), and
+  all 11 that they marked as bugs still are
+- zsh's own tests: of the 2,876 chunks that zsh 5.9 accepts, 2,853 get no syntax
+  error (2,845 with v0.2.1)
+- zsh files take 4% to 8% more time than with v0.2.1, and the heaviest one (zinit)
+  takes 2.1 GB of memory instead of 1.7 GB, which is next
+
+### Changed
+All of this is for zsh only:
+- SC2034 knows names that are passed on: in completion specs and actions, guards
+  of `_regex_arguments`, arrays of options, `${a:|b}`, `typeset -T`, arithmetic
+  without `$`, code that's kept in quotes for later, globals of files that are read
+  into a running shell, and zparseopts maps
+- SC2154 knows what's set by eval, wrappers of zstyle, vcs_info and others, and
+  takes private names and tables as set by other files, unless the script is
+  complete or unset parameters are errors
+- SC2016 only reports what's clearly a mistake: text that's shown right away with
+  a variable that the script sets, file names, search paths and the environment
+- SC2119 and SC2120 know that "$@" may be empty, and functions that
+  zle, hooks and the completion system call
+- SC2329 knows functions that are called by name; SC2030 and SC2031 know REPLY and
+  patterns in subscripts
+- SC2046, SC2207: output that's split on purpose
+- SC1083: braces that are meant to stay, as in `HEAD@{upstream}`
+- SC1007, SC1010, SC1111, SC1112, SC1003, SC1014: zsh's own syntax
+- SC1102, SC1105: zsh tells `((` from arithmetic by the parentheses
+- The parser reads `{fd}>file`, `$(( $base 255 ))` and `((( x )) && ..)`
+- SC2004, SC2015, SC2027, SC2054, SC2063, SC2064, SC2088, SC2089, SC2090, SC2094,
+  SC2097, SC2098, SC2100, SC2101, SC2102, SC2104, SC2124, SC2139, SC2140,
+  SC2142, SC2145, SC2153, SC2157, SC2181, SC2189, SC2191, SC2199, SC2203,
+  SC2209, SC2214, SC2218, SC2269, SC2275, SC2283, SC2296, SC2309, SC2324,
+  SC2327, SC2328: smaller things, each with its tests
+
 ## zsherlock v0.2.1
 Brought up to ShellCheck's master of 30 Nov 2026 (`29055e4`). The merge alone
 left the output on zsherlock's two pinned zsh corpora as it was in v0.2.0; a

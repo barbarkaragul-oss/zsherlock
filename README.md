@@ -76,16 +76,21 @@ bash/sh files. `zsh-eval/run.sh` reproduces the parse, output and speed figures,
 | measure | result |
 |---|---|
 | zsh files that fail to parse | 1 of 2,168, and it is a README, not a script |
-| zsh's own tests, cut into chunks the way zsh's test runner does | of the 2,876 chunks zsh 5.9 accepts, 2,845 get no syntax error |
+| zsh's own tests, cut into chunks the way zsh's test runner does | of the 2,876 chunks zsh 5.9 accepts, 2,853 get no syntax error |
 | bash/sh output with every optional check on, compared with ShellCheck `29055e4` | identical on 9,218 of 9,221 files; the other 3 only list zsh among the supported shells in SC1008 |
-| false alarms among 100 random zsh warnings | 33% (main corpus), 47% (the other projects) |
-| wall time on a fixed sample of 1,500 bash/sh files, side by side with ShellCheck `29055e4` | 38% less, the median of three runs |
+| false alarms among random zsh warnings of v0.2.1 | 33% (main corpus), 47% (the other projects), 32.5% and 37.5% (34 new projects, by each of the two reviewers) |
+| false alarms among those of them that are still given | 4.5%, 11.1%, 3.9% and 6.2%; the rules were written from these corpora, so the share on projects that nobody has read is higher and will be measured for v1.0 |
+| wall time on a fixed sample of 1,500 bash/sh files, side by side with ShellCheck `29055e4` | 36% less, the median of three runs |
 
 The false-alarm figures come from labelling random samples by hand, not from the command.
 Two reviewers labelled each sample without seeing each other's labels (Claude and Codex, both
-AI models), and disagreements were settled by reading the source. The rules were written by
-looking at samples from these corpora, so an independent corpus is still needed for a fair
-measure.
+AI models). For the samples from the two corpora, disagreements were settled by reading the
+source. The rules were written by looking at these corpora. For a fair measure,
+[79 more projects](zsh-eval/independent/README.md) were chosen by a fixed rule without reading
+them, at fixed commits, and split into two halves. Half A (34 projects with zsh files) was
+labelled by both reviewers, for v0.2.1 and for the first rules, which were frozen before anyone
+had read it (26.0% and 32.6% false), and only then used for more rules. Half B stays closed
+until v1.0.
 
 ### On adios-404's corpus
 
@@ -101,7 +106,7 @@ publish for their branch and for ShellCheck master (`6e9ef7c`) forced to bash:
 |---|---:|---:|---:|
 | their 46 real bugs: a comment with the code they list, on the bug's lines | 38 | 37 | 16 |
 | files that stop parsing (SC1070, SC1072, SC1088 or SC1089) | 0 | 3 | 649 |
-| comments, all levels | 4,428 | 8,600 | 20,372 |
+| comments, all levels | 2,329 | 8,600 | 20,372 |
 
 - zsherlock points at the same 37 bugs as their branch, and at #37, an empty unquoted
   variable in `[ ]` that ShellCheck's SC2086 catches in bash mode. Of the other 8, their
@@ -117,15 +122,17 @@ publish for their branch and for ShellCheck master (`6e9ef7c`) forced to bash:
   list, and two values in Oh My Zsh plugins that can be empty. The ninth is a path built from
   `$PWD`, which can't be empty.
 - They labelled 244 of their branch's warnings by hand. At the same place (file, line, column
-  and code), zsherlock still gives all 11 they marked as real bugs and 67 of the 69 they marked
-  correct but minor, and no longer gives 97 of the 164 they marked as false alarms.
-- On their 206 syntax snippets and their split of zsh's own tests, zsherlock has the same
-  totals as their branch: 206 of 206, and 2,823 of 2,922 blocks agree with `zsh -n`.
+  and code), zsherlock still gives all 11 they marked as real bugs and 64 of the 69 they marked
+  correct but minor, and no longer gives 146 of the 164 they marked as false alarms.
+- zsherlock passes their 206 syntax snippets, like their branch. On their split of zsh's own
+  tests, 2,831 of 2,922 blocks agree with `zsh -n` (their branch: 2,823).
 
 The bug list was compiled by adios-404, not by us, and apart from those three checks the rules
 were not tuned to it: the commit of their corpus quoted here, `0a839f0`, is from 29 Nov 2026
-at 16:26 (UTC+3), and the last rule change before them, `c0c1a3b`, is from 01:56 that day. The files are not new to zsherlock. Its main corpus, whose samples its rules were
-written from, has 1,443 of them at the same commits (zsh, zsh-completions, zimfw and prezto)
+at 16:26 (UTC+3), and the last rule change before them, `c0c1a3b`, is from 01:56 that day. The
+rules since v0.2.1 were written from zsherlock's own corpora, and the list and the labels were
+only used to check them. The files are not new to zsherlock. Its main corpus, whose samples its
+rules were written from, has 1,443 of them at the same commits (zsh, zsh-completions, zimfw and prezto)
 and 541 more Oh My Zsh files at an earlier commit; its holdout has 26.
 
 `zsh-eval/adios404.py CORPUS_REPO WORKDIR BINARY` reproduces zsherlock's figures above: the
@@ -135,11 +142,12 @@ The figures for adios-404's branch and for ShellCheck are read from their reposi
 
 ## Known limitations
 
-- In a sample of 100 zsh warnings from the main corpus, about a third were false alarms. Typical ones:
-  names read through `(P)` or inside strings that are evaluated later, variables set in
-  another file, literal braces such as `@{upstream}`, and prompt escapes such as `%F{...}`.
+- False alarms remain. Typical ones: variables that another file sets or reads, since each file is
+  checked on its own, and names that are put together or evaluated in ways that the rules don't
+  know.
 - Not reported in zsh: a single-quoted `$HOME` path in an ordinary variable
-  (`backup_dir='$HOME/backups'`), completion candidates split at spaces (`compadd $(…)`),
+  (`backup_dir='$HOME/backups'`) or as an argument of a function (`f '$HOME/x'`), since both are
+  mostly code for later, completion candidates split at spaces (`compadd $(…)`),
   options left on their own line after a missing backslash (SC2215), options set through
   `eval`, function-local `emulate -L sh`, and a command substitution used directly in `[ ]`
   that may be empty (`[ $(cmd) = x ]`), since most such commands always print something.
