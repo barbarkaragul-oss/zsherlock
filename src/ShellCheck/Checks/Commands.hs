@@ -512,6 +512,8 @@ prop_checkTrapQuotesZsh6 = verify checkTrapQuotes "#!/bin/zsh\ntrap \"rmdir ${(f
 prop_checkTrapQuotesZsh7 = verify checkTrapQuotes "#!/bin/zsh\ntrap \"rmdir $dir\" INT"
 prop_checkTrapQuotesZshSeparateExpansions = verifyCodes checkTrapQuotes
     "#!/bin/zsh\ntrap \"print -r -- ${(q)file} $phase\" INT" [2064]
+prop_checkTrapQuotesZshJoinedQuote = verifyNot checkTrapQuotes
+    "#!/bin/zsh\ntrap \"x=( ${(j< >)${(@q+)list}} )\" INT"
 prop_checkTrapQuotesZshNestedQuote = verifyCodes checkTrapQuotes
     "#!/bin/zsh\ntrap \"print -r -- ${mode:-${(q)file}$phase}\" INT" [2064]
 checkTrapQuotes = CommandCheck (Exactly "trap") check where
@@ -531,7 +533,10 @@ checkTrapQuotes = CommandCheck (Exactly "trap") check where
     -- Another expansion, including one in the same action, needs its own check.
     isZshQuoted word =
         case concat $ oversimplify word of
-            '(':rest -> 'q' `elem` zshFlagLetters rest
+            '(':rest -> 'q' `elem` zshFlagLetters rest || case getWordParts word of
+                -- ${(j< >)${(q)list}}
+                [T_Literal _ flags, T_DollarBraced _ _ inner] -> ")" `isSuffixOf` flags && isZshQuoted inner
+                _ -> False
             _ -> False
     warning id = warn id 2064 "Use single quotes, otherwise this expands now rather than when signalled."
     checkExpansions (T_DollarExpansion id _) = warning id
