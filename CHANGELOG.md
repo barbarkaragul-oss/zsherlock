@@ -23,9 +23,9 @@ rule without reading them, and split into halves A and B:
 - adios-404's findings: 40 of 46, as before. Of the 164 warnings that they marked
   as false alarms on their own corpus, 146 are no longer given (97 with v0.2.1), and
   all 11 that they marked as bugs still are
-- zsh's own tests: of the 2,876 chunks that zsh 5.9 accepts, 2,852 get no syntax
+- zsh's own tests: of the 2,876 chunks that zsh 5.9 accepts, 2,853 get no syntax
   error (2,845 with v0.2.1)
-- zsh files take 3% to 8% more time than with v0.2.1, and the heaviest one (zinit)
+- zsh files take 4% to 8% more time than with v0.2.1, and the heaviest one (zinit)
   takes 2.1 GB of memory instead of 1.7 GB, which is next
 
 ### Changed
