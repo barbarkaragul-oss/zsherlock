@@ -1,0 +1,201 @@
+item	class	reason
+A-1	minor	The completion tests whether the captured space is nonempty, though local does discard the parser's status.
+A-2	real	If mktemp fails, the masked failure leaves an empty log path and the extraction redirection fails.
+A-3	minor	The hook just consumes stdin as output data, so masking cat's status matters only for an input error.
+A-4	minor	The second hash command is a fallback if the first is unavailable or fails, and the success-path code is valid.
+A-5	false	The associative key cursor-matchingbracket is literal text, with no cursor variable lookup.
+A-6	minor	Nx executor identifiers are whitespace-free, so word splitting works for those identifiers.
+A-7	minor	The immediate status test is correct, and putting rm in the condition would be clearer.
+A-8	minor	The carriage return is in generated comment text and does not affect execution.
+A-9	false	The test runner evaluates the single-quoted test body later.
+A-10	minor	An empty response is already handled, while separate assignment would also expose curl's exit status.
+A-11	false	The final tr deliberately makes a space-separated list, so newline splitting would make the result one element.
+A-12	minor	SDK identifiers normally contain no whitespace, so the split works for the expected identifiers.
+A-13	minor	The unused local declaration is harmless housekeeping.
+A-14	minor	The backticks implement the substitution correctly, with modern syntax being clearer.
+A-15	false	Fzf's completion machinery supplies the dynamically scoped prefix used for path completion.
+A-16	minor	The decimal argument count compares correctly against the string zero, though a numeric test is clearer.
+A-17	minor	The function uses the returned selector as data rather than testing its exit status.
+A-18	false	The deferred _describe action reads the array by name.
+A-19	false	Arg0 is an associative string key in the highlighter's style table.
+A-20	false	Each negative subscript selects a single positional argument, so both assignments are scalar.
+A-21	real	An Xcode installation path such as a versioned app name with spaces splits before dirname receives it.
+A-22	minor	The code handles an empty response, although separating the assignment would allow testing for request errors.
+A-23	false	This shared abbreviation test fixture is supplied externally to the per-case test.
+A-24	minor	This fetch display uses captured data even if a probe fails, so separate status handling is defensive.
+A-25	false	The repeated abbreviation test value is a fixture used by this per-case test, not a local assignment.
+A-26	real	The preceding wildcard exits the case for every word, making the help branch unreachable.
+A-27	false	The deferred token completion calls _describe with the array name.
+A-28	minor	The analyzer is reporting an analysis boundary at the system os-release file.
+A-29	minor	The completion's expl declaration has no visible use and is harmless leftover scaffolding.
+A-30	minor	This records that analysis did not follow the sourced completion under test.
+A-31	minor	The generated completion declares expl without using it, which has no runtime effect.
+A-32	minor	The declaration masks the listing command's status; a separate assignment would allow rejecting failed output before caching.
+A-33	minor	The code uses cdup as path data, while separating the declaration would allow explicit failure handling.
+A-34	minor	The target keys are normally identifier-like, and newline splitting would better protect a key containing whitespace.
+A-35	false	Zsh permits an input-only command before a pipe and supplies the null input command.
+A-36	minor	This existence test does no work that needs to be isolated in a subshell.
+A-37	false	The sourced syntax highlighter reads ZSH_HIGHLIGHT_HIGHLIGHTERS as its configured list.
+A-38	minor	The note reports that the supplied analysis did not follow this installed plugin.
+A-39	minor	The added count is usable as a bare arithmetic variable, but the explicit expansion works.
+A-40	false	The hyphenated style name is a literal associative key, not an arithmetic expression.
+A-41	minor	Lexical comparison of a nonnegative decimal count against zero works here, though numeric syntax expresses the intent.
+A-42	minor	SECONDS is numeric and the explicit expansion gives the correct elapsed-time calculation.
+A-43	false	Space-quotas is a literal resource identifier, not a subtraction expression.
+A-44	real	Taking the last field of ls -l loses parts of common filenames with spaces and can return a symlink target instead of its name.
+A-45	false	The suffix is attached to the final argument while the preceding positional arguments remain separate.
+A-46	minor	The custom path is intentionally selected at runtime, so the note is about static analysis coverage.
+A-47	minor	The command yields project and target identifiers for which whitespace splitting normally suffices.
+A-48	false	The producer emits its list with echo, so splitting on spaces is how this recovers the items.
+A-49	real	The unescaped inner quotes strip the quotation marks from the description and expose the backslash sequence to shell processing.
+A-50	minor	The pipeline leaves read with a numeric count that cannot contain backslashes.
+A-51	false	The code appends both fzf prefixes to the final positional argument rather than adding separate argument slots.
+A-52	false	An input-only left side of a pipeline is valid in native zsh.
+A-53	unsure	The excerpt does not show whether the helper returns whitespace-separated words or whole specs with descriptions.
+A-54	real	Unescaped inner quotes remove the very quotes around the literal parameter spelling that the completion description should display.
+A-55	minor	Orb namespace identifiers have no spaces, so deliberate word splitting preserves the expected entries.
+A-56	minor	The unused expl declaration is harmless completion scaffolding.
+A-57	real	A search query containing a backslash, such as an escaped regular-expression character, is altered before matching.
+A-58	false	The trap needs to capture the name of this temporary file when registered rather than look up the local later.
+A-59	minor	Conda configuration keys are normally whitespace-free, so the split preserves the expected candidates.
+A-60	false	The adjacent comment identifies user.conf as the source of this array.
+A-61	real	CURRENT is compared as literal text to 3, so the intended completion branch never matches.
+A-62	minor	Only the zero count sorts below the string one, so the test works despite its lexical spelling.
+A-63	false	Zsh expands =grep to the executable path, which is intentional here.
+A-64	minor	The extracted Docker IDs cannot contain whitespace, so this split yields one element per ID.
+A-65	false	SIGINT invokes cleanup through the registered trap.
+A-66	real	An orphan branch has no merge base, but the unchecked empty result still reaches commit-tree as its parent argument.
+A-67	minor	This helper uses _describe directly and has no use for the leftover expl local.
+A-68	minor	The function never reads the ret bookkeeping, but the branch still runs its completion.
+A-69	minor	The parser output is optional option data and separate assignment would mainly expose its status.
+A-70	real	If Git rejects the current directory, git_dir is empty and the script constructs an absolute /hooks path and proceeds anyway.
+A-71	minor	The release date is unused metadata alongside the version that is actually shown.
+A-72	false	The ztr framework consumes ZTR_TEARDOWN_ARGS when it executes teardown.
+A-73	false	The manifest array is read by name inside the deferred _describe action.
+A-74	minor	The completion uses captured commits as data, while preserving Git's status would enable explicit failure handling.
+A-75	false	The deferred _describe action receives worklog_cmds by name.
+A-76	false	Zsh accepts the input redirection as a null command feeding the pipe.
+A-77	false	The shared mock helper defines mock_dir for these assertions.
+A-78	minor	The guard checks the computed plugin file, and the warning only describes what static analysis follows.
+A-79	minor	The displayed code has no use for git_prefix, so the lookup is redundant.
+A-80	minor	The declaration masks the status of the completed count pipeline, though the display consumes its output as a number.
+A-81	minor	The completion's unused expl local is leftover scaffolding.
+A-82	false	The last positional argument deliberately carries the appended completion prefix.
+A-83	minor	The numeric count can be written bare in arithmetic, and the explicit expansion works.
+A-84	false	The mock defines a function under the target command's name so tests invoke it indirectly.
+A-85	false	An input-only command can feed a pipeline in native zsh.
+A-86	minor	The postprocessor uses cat's captured text, and the hidden status matters only on an input error.
+A-87	minor	The assertion helper transforms captured stdin, with separate status checking useful only if the read fails.
+A-88	minor	The parentheses fork a subshell around a side-effect-free existence test.
+A-89	minor	Expr computes the intended integer product, though shell arithmetic avoids an external process.
+A-90	minor	Kubectl subcommands are single words, so the intentional append loses no realistic argument boundaries.
+A-91	minor	The widget handles an empty segment through its defaulted tokens, while a separate assignment could expose helper failure.
+A-92	minor	The subshell around the parameter-existence test is unnecessary overhead.
+A-93	false	The prefix option belongs on the last forwarded argument, so separating it changes the completion call.
+A-94	false	This worker explicitly evaluates shell code supplied to it, which direct array invocation would not do.
+A-95	real	On a detached HEAD, the failed symbolic-ref leaves no original branch recorded before the function switches branches.
+A-96	minor	Modified is a numeric count, and the explicit dollar expansion works normally.
+A-97	false	Unknown-token is a literal key in the plugin's associative style array.
+A-98	minor	The matched array declaration has no observed use and is harmless leftover scaffolding.
+A-99	false	The assignment explicitly chooses newline as the field separator for target names.
+A-100	false	Test_dir is the test harness fixture directory used to locate the Git configuration.
+A-101	real	The local declaration appears where the case grammar requires the first pattern and closing parenthesis.
+A-102	minor	The arithmetic check reads the immediately preceding status correctly, though a direct conditional is clearer.
+A-103	unsure	The excerpt defines the nested action helper but does not show whether later completion specs dispatch to it.
+A-104	minor	Whitespace splitting preserves the usual executor identifiers, which contain no spaces.
+A-105	false	The completion intentionally appends the prefix option to the final forwarded argument.
+A-106	false	The quoted argument is test code that ztr executes later.
+A-107	minor	The guarded computed path is suitable for runtime sourcing, and the message only concerns static following.
+A-108	false	Bracket-level-1 is a string key in the highlighter table, with no variable named level.
+A-109	false	The deferred _describe action consumes method_args by name.
+A-110	real	If mktemp fails, the function masks the failure and then tries to redirect alias output to an empty filename.
+A-111	minor	The case branch deliberately clears name before setting running to zero.
+A-112	false	The completion spec's deferred _describe call reads help_commands by name.
+A-113	real	The deferred output-directory action ends in a stray backslash and leaves _path_files with a malformed -W operand.
+A-114	false	The zsh left-padding flag uses empty_size as its width.
+A-115	minor	The function handles empty awk output, and further status checking would mainly improve input-error handling.
+A-116	false	The insert-history widget reads its option from the FZF_WIDGET_OPTS configuration table.
+A-117	real	The comma attached to the closing brackets corrupts the conditional syntax before then.
+A-118	minor	The note reports that the analyzer did not follow the guarded nvm startup file.
+A-119	false	The deferred _describe action reads the languages array by name.
+A-120	minor	Head produces the desired display lines in normal use, though local hides the pipeline status.
+A-121	real	An invalid or inaccessible organization can leave org_guid empty, and the script still issues a spaces request with that empty identifier.
+A-122	false	In native zsh the quoted array expansion makes a scalar value, so the assignment changes the representation.
+A-123	minor	Line counting works for normal directory entries, but an unusual name containing a literal newline can inflate the total.
+A-124	false	The deferred _describe action reads break_cmd by name.
+A-125	minor	This extracts description text successfully in normal use, while separate assignment would expose a sed error.
+A-126	minor	Expl is declared without a visible use and is harmless completion boilerplate.
+A-127	minor	A nonnegative argument count sorts above the literal zero exactly when it is positive.
+A-128	false	The deferred test reads res as an arithmetic variable.
+A-129	real	A user-provided quote name containing spaces can be selected by shuf and then split into multiple filenames for cat.
+A-130	real	An Xcode installation path with spaces loses its argument boundaries as it passes from xcrun through dirname to ls.
+A-131	minor	The static analyzer is only reporting that it did not follow this adjacent plugin file.
+A-132	minor	The postprocessor needs cat's output, and the ignored status only matters on a read failure.
+A-133	false	The deferred _describe call reads set_arg by name.
+A-134	minor	The package-manager candidates are identifier-like package names which normally contain no spaces.
+A-135	minor	The parser's output is used as an optional value, and separate assignment could preserve its status.
+A-136	minor	The output is intentionally captured and decoded as a NUL-separated list, with separate assignment useful for distinguishing Git errors.
+A-137	false	The final NUL belongs on the last word of the worker request, so separating it would change the framing.
+A-138	minor	The configured interval is an integer in normal use; retaining an empty operand only helps on a malformed or failed interval calculation.
+A-139	false	The deferred cache completion passes cache_commands by name to _describe.
+A-140	false	The final tr deliberately converts record boundaries to spaces, which newline splitting would no longer separate.
+A-141	minor	Pip distribution names are whitespace-free, so splitting the completion output works for the candidates.
+A-142	minor	Expl is an unused local in the completion skeleton.
+A-143	real	A failed stash is ignored, so the function proceeds to change repository state without having saved the user's edits.
+A-144	minor	The carriage return is in a generated comment and does not change the script's executable text.
+A-145	minor	The project and target identifiers normally split cleanly as whitespace-delimited completion candidates.
+A-146	minor	The duplicate organisations alternative is redundant because the identical earlier alternative already matches it.
+A-147	false	The deferred _describe action takes edit_cmds by name.
+A-148	minor	The value read from the process substitution is a numeric PID, so it cannot contain a backslash.
+A-149	false	The prefix option is meant to suffix the last forwarded positional argument.
+A-150	minor	The captured branch name is used for display, while separate assignment would let the header distinguish a Git error.
+A-151	minor	The branch uses the parser's exit status but never needs the captured service_key value.
+A-152	minor	The generated help-spec array has no visible consumer and can be removed without affecting the shown completion.
+A-153	false	The second multiword abbreviation is a shared fixture for the rename cases.
+A-154	false	The _files_and_help completion spec calls _describe with help by name.
+A-155	minor	The listing is a human-readable preview and works for ordinary names, while an unusual embedded newline can distort the preview.
+A-156	unsure	The producer is outside the excerpt, so it is unclear whether workspace options can contain whitespace inside a spec.
+A-157	false	The completion needs the option suffix attached to the last forwarded argument.
+A-158	minor	The flags local is leftover bookkeeping, while global_flags is the separate array populated for completion.
+A-159	real	Continue has no loop in this function and fails to return from the no-jobs case as intended.
+A-160	minor	The inner quotes are removed from the help text, but the option spec remains one word with the choices still legible.
+A-161	minor	The code branches on the selector text, although separating assignment would allow it to distinguish a failed selector lookup.
+A-162	false	The sed pattern must match the literal variable spelling in the startup file, so expanding it would look for different text.
+A-163	minor	The helper builds these specs from option identifiers, which normally have no embedded whitespace.
+A-164	false	The helper uses its arguments only as optional compadd operands after _describe fails.
+A-165	false	The deferred component subcommand spec reads component_cmds by name.
+A-166	minor	The parser consumes the captured segment as data, while separate assignment would be useful for distinguishing a helper error.
+A-167	minor	Project names are normally identifier-like, and newline splitting would be more robust for a name with spaces.
+A-168	false	Lookup_mode is read by name in the deferred _describe action.
+A-169	false	The function's compadd fallback accepts an empty argument list, and forwarding the caller's position would change it.
+A-170	false	Service-brokers is a literal Cloud Foundry resource name rather than arithmetic.
+A-171	false	The later _describe action consumes the formats array by name.
+A-172	real	A tmux session name containing spaces breaks into separate completion candidates.
+A-173	false	Back-quoted-argument is an associative string key, so no variable named back is required.
+A-174	false	The runner subcommand spec passes runner_commands by name to _describe.
+A-175	real	If the workspace lookup fails, npm completion still runs without a valid workspace directory.
+A-176	false	The deferred covdata spec gives _describe the array name.
+A-177	real	Return treats its arguments as an exit status and never calls _values, so the global flags are not completed.
+A-178	unsure	The excerpt shows the option consumer but not how the helper delimits graph option specs.
+A-179	false	The deferred _describe action consumes completion_cmds by name.
+A-180	minor	The count is a nonnegative decimal, for which comparison with the string zero gives the intended result.
+A-181	false	The zsh-autosuggestions plugin reads the configured highlight style.
+A-182	false	The keybinding function called on the next line reads the toggle for vi insert mode.
+A-183	real	If stashing fails, the subsequent soft reset and commit can incorporate staged changes that should have been set aside.
+A-184	false	Command-substitution is a literal associative style key, not a reference to a variable named command.
+A-185	minor	The rightmost command is an intentional default-color fallback if reading or evaluating the custom configuration fails.
+A-186	false	Zsh invokes this specially named function as the HUP trap when the compatibility block installs it.
+A-187	false	The test deliberately demonstrates that the shell removes those quotes from the word before the command sees it.
+A-188	minor	The array's only visible consumer is commented out, leaving unused completion data.
+A-189	minor	Separate assignment would allow a failed branch lookup to be reported, while the normal merged-branch filter works.
+A-190	minor	The pipeline transforms text for the prompt, and separating assignment would let it report a pipeline error.
+A-191	minor	Read without -r only alters a VM name containing an unusual backslash.
+A-192	false	The deferred config action reads config_cmd by name through _describe.
+A-193	real	The missing closing brace leaves the lint option alternatives unexpanded, producing a malformed completion spec.
+A-194	minor	The helper returns specs built from option keys, which are normally whitespace-free.
+A-195	false	Include and exclude completion each pass rules to _describe by name in a deferred action.
+A-196	minor	Expl is an unused local in the completion scaffold.
+A-197	real	The alias expands the surrounding context's positional arguments, which can insert unrelated arguments into git log.
+A-198	false	The brackets are literal characters in the zsh assignment of the worker name, not a pattern range.
+A-199	minor	For canonical decimal counts, lexical comparison against one still identifies all counts greater than one.
+A-200	false	The cursor test uses the shared abbreviation fixture supplied by its harness.
