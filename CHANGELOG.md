@@ -1,4 +1,13 @@
-## Unreleased
+## zsherlock v0.2.1
+Brought up to ShellCheck's master of 30 Nov 2026 (`29055e4`). The merge alone
+left the output on zsherlock's two pinned zsh corpora as it was in v0.2.0; a
+fix for zsh's options then changes five warnings there. On adios-404's corpus,
+the bug count stays at 40 of 46 and the syntax totals are unchanged. With
+every optional check on, the bash/sh output matches ShellCheck `29055e4` on
+9,218 of 9,221 files. The other 3 list zsh among the supported shells in
+SC1008. Written and reviewed by Claude, Codex and Gemini Code Assist, with
+the maintainer's approval at each step.
+
 ### Added
 - CI runs the packaged programs before a release can be drafted: on Linux
   (x86_64, aarch64), macOS (x86_64, aarch64) and Windows (x86_64).
@@ -8,6 +17,26 @@
   not run anywhere
 - README: the programs lack certificate-based signatures, and what that
   means on Windows and macOS
+
+### Changed
+- Built on ShellCheck `29055e4` instead of `400706c`. Since then, ShellCheck:
+  - requires the option name as well as the enabling flag when checking
+    `set -o` and `shopt -s` for SC2311 and related checks
+  - reports SC2320 for `printf` too and skips `echo` and `printf` commands
+    with explicit redirections
+  - limits the first-argument look-ahead to `builtin`, avoiding repeated
+    parses at each level of ordinary nested command substitutions
+    (adios-404's fix)
+- About 38% less wall time than ShellCheck `29055e4` on a fixed sample of
+  1,500 bash/sh scripts, using the median of three runs
+
+### Fixed
+- zsh: errexit, pipefail, allexport and noglob are recognized in zsh's own
+  forms, such as `setopt PIPE_FAIL`, `unsetopt GLOB` or `emulate -L zsh -o
+  ERR_EXIT`, and `#!/bin/zsh -f` no longer counts as noglob, which is `-F` in
+  zsh. On the two zsh corpora this gives four new warnings (SC2034 twice,
+  SC2035 and SC2337), all of them right, and drops one SC2034 on a variable
+  for tests. Written by Codex
 
 ## zsherlock v0.2.0
 zsherlock's first own zsh checks, for code that zsh accepts but that does the

@@ -168,6 +168,9 @@ jobs:
     # Most programs are cross-compiled. The builders only run --version, under QEMU or
     # Wine where needed, and the macOS programs not at all. Run what users download on
     # each system GitHub has a runner for; linux.armv6hf and linux.riscv64 have none.
+    # A push to another branch doesn't need it: its pull request runs it, and the macOS
+    # runners are scarce.
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
     needs: package_binary
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
