@@ -1,4 +1,13 @@
-## Unreleased
+## zsherlock v0.2.1
+Brought up to ShellCheck's master of 30 Nov 2026 (`29055e4`). The merge alone
+left the output on zsherlock's two pinned zsh corpora as it was in v0.2.0; a
+fix for zsh's options then changes five warnings there. On adios-404's corpus,
+the bug count stays at 40 of 46 and the syntax totals are unchanged. With
+every optional check on, the bash/sh output matches ShellCheck `29055e4` on
+9,218 of 9,221 files. The other 3 list zsh among the supported shells in
+SC1008. Written and reviewed by Claude, Codex and Gemini Code Assist, with
+the maintainer's approval at each step.
+
 ### Added
 - CI runs the packaged programs before a release can be drafted: on Linux
   (x86_64, aarch64), macOS (x86_64, aarch64) and Windows (x86_64).
@@ -8,6 +17,26 @@
   not run anywhere
 - README: the programs lack certificate-based signatures, and what that
   means on Windows and macOS
+
+### Changed
+- Built on ShellCheck `29055e4` instead of `400706c`. Since then, ShellCheck:
+  - requires the option name as well as the enabling flag when checking
+    `set -o` and `shopt -s` for SC2311 and related checks
+  - reports SC2320 for `printf` too and skips `echo` and `printf` commands
+    with explicit redirections
+  - limits the first-argument look-ahead to `builtin`, avoiding repeated
+    parses at each level of ordinary nested command substitutions
+    (adios-404's fix)
+- About 38% less wall time than ShellCheck `29055e4` on a fixed sample of
+  1,500 bash/sh scripts, using the median of three runs
+
+### Fixed
+- zsh: errexit, pipefail, allexport and noglob are recognized in zsh's own
+  forms, such as `setopt PIPE_FAIL`, `unsetopt GLOB` or `emulate -L zsh -o
+  ERR_EXIT`, and `#!/bin/zsh -f` no longer counts as noglob, which is `-F` in
+  zsh. On the two zsh corpora this gives four new warnings (SC2034 twice,
+  SC2035 and SC2337), all of them right, and drops one SC2034 on a variable
+  for tests. Written by Codex
 
 ## zsherlock v0.2.0
 zsherlock's first own zsh checks, for code that zsh accepts but that does the
@@ -82,10 +111,12 @@ the "Git" section below) and on adios-404's zsh branch.
 ## Git
 ### Added
 - Add `--files-from` option to read input files from a file
-- Add `extended-analysis=local` directive/flag to run dataflow analysis
+- Add `--extended-analysis=local` directive/flag to run dataflow analysis
   on the current script only, without considering any `source`d includes.
+- `--list-optional` now lists the SC error code for optional checks
 - Support EditorConfig `shellcheck.*` keys
-- SC2337: warn about `grep -q` in pipelines under pipefail
+- SC2336: Suggest `cp -R` over implementation specific `cp -r`
+- SC2337: Warn about `grep -q` in pipelines under pipefail
 - SC2338: Optionally suggest `[[ x == y ]]` over `[[ x = y ]]`
   (bash `require-double-equals`)
 - SC2339/SC2340/SC2341/SC3426: Improved exit/return validation across shells
@@ -97,16 +128,31 @@ the "Git" section below) and on adios-404's zsh branch.
   known, and checks that don't apply to zsh's expansion rules are off
 
 ### Changed
+- SC2024/SC2232: sudo redirection/builtin now also apply to doas and run0
+- SC2114/SC2115: Unintentional `rm` warning now also triggers on globs like
+  `rm /bin/*$empty*` and non-canonical paths like `rm -rf /home/foo/$empty/..`
+- SC2236/SC2237: warning for negated -n/-z in `[ ]` now also triggers for `test`
+- SC2312: `cmd || echo ..` is now considered handling failure
 - SC3040: Support `pipefail` as specified in POSIX.1-2024
 
 ### Fixed
+- `|&` now parses correctly as coprocess separator it Ksh
+- Malformed shebangs retain warnings, but are no longer counted as shebangs
+- `json1` output no longer contains duplicates instances of warnings
 - SC1072 about an invalid `disable=` value now names the value instead
   of a missing `=`
-- SC2064 no longer warns about expanding readonly variables in trap commands
-- SC2114/SC2115 now also trigger on non-canonical paths such as
-  `rm -rf /./etc` or `rm -rf /etc/../etc`
-- SC2317 no longer reports commands as unreachable when a `case` catch-all
+- SC2031: No longer warns that assignments to `_` may be lost in a subshell
+- SC2034: Unused variables no longer warn when `allexport` is enabled
+- SC2035: Unprotected globs no longer warn when `noglob` is enabled
+- SC2064: readonly variables no longer warn about expanding in `trap`
+- SC2147: Check for tilde in $PATH now also triggers for declare/local/export
+- SC2164: Status of `cd` is considered handled when returned from a function
+- SC2178: Overwriting built-in bash arrays no longer warns in non-bash shells
+- SC2185: `find -files0-from` no longer triggers check about missing path
+- SC2218: Won't trigger on `bats` tests invoking functions defined later
+- SC2317: No longer reports commands as unreachable when a `case` catch-all
   is followed by `;;&` and a non-default final clause
+- SC3001: busybox sh now considered to support `<(process substitution)`
 
 ### Removed
 - SC3003: removed since ANSI C string is specified in POSIX.1-2024

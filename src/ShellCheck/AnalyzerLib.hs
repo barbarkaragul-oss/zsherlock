@@ -238,12 +238,12 @@ makeParameters spec = params
     params = Parameters {
         rootNode = root,
         shellType = fromMaybe (determineShell (asFallbackShell spec) root) $ asShellType spec,
-        hasAllexport = containsAllexport root,
-        hasErrexit = containsErrexit root,
-        hasNoglob = containsNoglob root,
+        hasAllexport = shellOption (zshSets "allexport") containsAllexport,
+        hasErrexit = shellOption (zshSets "errexit") containsErrexit,
+        hasNoglob = shellOption zshDisablesGlob containsNoglob,
         hasLastpipe =
             case shellType params of
-                Bash -> isOptionSet "lastpipe" root
+                Bash -> containsLastpipe root
                 Dash -> False
                 BusyboxSh -> False
                 Sh   -> False
@@ -252,24 +252,18 @@ makeParameters spec = params
                 Zsh  -> True,
         hasInheritErrexit =
             case shellType params of
-                Bash -> isOptionSet "inherit_errexit" root
+                -- POSIX mode enables inherit_errexit by default in Bash.
+                Bash -> containsInheritErrexit root || containsPosix root
                 Dash -> True
                 BusyboxSh -> True
                 Sh   -> True
                 Ksh  -> False
                 -- zsh's command substitutions inherit errexit
                 Zsh  -> True,
-        hasPipefail =
-            case shellType params of
-                Bash -> isOptionSet "pipefail" root
-                Dash -> isOptionSet "pipefail" root
-                BusyboxSh -> isOptionSet "pipefail" root
-                Sh -> isOptionSet "pipefail" root
-                Ksh  -> isOptionSet "pipefail" root
-                Zsh  -> isOptionSet "pipefail" root,
+        hasPipefail = shellOption (zshSets "pipefail") containsPipefail,
         hasExecfail =
             case shellType params of
-                Bash -> isOptionSet "execfail" root
+                Bash -> containsExecfail root
                 _ -> False,
         hasZshShCompatibility =
             shellType params == Zsh && containsZshShCompatibility root,
@@ -278,7 +272,7 @@ makeParameters spec = params
         hasZshGlobSubst =
             shellType params == Zsh && containsZshOption ["globsubst"] ["sh", "ksh", "csh"] root,
         hasZshExtendedGlob =
-            shellType params == Zsh && (not (hasShebang root) || setsZshOptionAnywhere "extendedglob" root),
+            shellType params == Zsh && (not (hasShebang root) || zshSets "extendedglob"),
         hasZshMultios =
             shellType params == Zsh && not (containsZshMultiosOff root),
         shellTypeSpecified = isJust (asShellType spec) || isJust (asFallbackShell spec),
@@ -300,31 +294,56 @@ makeParameters spec = params
         CF.cfSourceAsBoundary = extendedAnalysisMode == ExtendedAnalysisLocal
     }
     root = asScript spec
+    shellOption zshValue other = if shellType params == Zsh then zshValue else other root
+    zshChanges = zshScriptOptionChanges root ++ zshOptionsInCommands root
+    zshSets option = ZshSetOption option `elem` zshChanges
+    -- A local glob change should not suppress warnings elsewhere. Use the
+    -- stream that tracks persistent changes and the active option letters.
+    zshDisablesGlob = ZshUnsetOption "glob" `elem` zshOptionChanges root
 
-
--- | detect e.g. 'set -o errexit' or 'set -e'
-isOptionSet' :: [Char] -> Char -> Token -> Bool
-isOptionSet' longOpt shortOpt root = isNothing $ doAnalysis (guard . not . isSetOption) root
+-- Detect shell option (`set -o errexit`, `shopt -o -s errexit`, `set -e`, `#!/bin/sh -e`)
+-- This is a hack that does not account for flow control, but helps disable certain warnings
+isOptionSet :: [Char] -> Maybe Char -> Token -> Bool
+isOptionSet longOpt shortOpt root = isNothing $ doAnalysis (guard . not . isSetOption) root
   where
+    shebangRegex c = mkRegex $ "[[:space:]]-[^-]*" ++ [c]
     isSetOption t =
         case t of
-            T_Script _ (T_Literal _ str) _ -> str `matches` re
-            T_SimpleCommand {}  ->
-                t `isUnqualifiedCommand` "set" &&
-                    (longOpt `elem` oversimplify t ||
-                        [shortOpt] `elem` map snd (getAllFlags t))
+            T_Script _ (T_Literal _ str) _ | isJust shortOpt ->
+                str `matches` shebangRegex (fromJust shortOpt)
+
+            T_SimpleCommand {}  -> fromMaybe False $ do
+                cmd <- getCommandName t
+                let flags = map snd $ getAllFlags t
+                let strings = oversimplify t
+                return $ case cmd of
+                    "set" ->
+                        (longOpt `elem` strings && "o" `elem` flags) ||
+                            isJust shortOpt && [fromJust shortOpt] `elem` flags
+                    "shopt" ->
+                        longOpt `elem` strings && "s" `elem` flags
+                    _ -> False
             _ -> False
-    re = mkRegex $ "[[:space:]]-[^-]*" ++ [shortOpt]
+
+containsErrexit = isOptionSet "errexit" (Just 'e')
+containsAllexport = isOptionSet "allexport" (Just 'a')
+containsNoglob = isOptionSet "noglob" (Just 'f')
+containsPipefail = isOptionSet "pipefail" Nothing
+containsLastpipe = isOptionSet "lastpipe" Nothing
+containsExecfail = isOptionSet "execfail" Nothing
+containsInheritErrexit = isOptionSet "inherit_errexit" Nothing
+containsPosix = isOptionSet "posix" Nothing
 
 -- zsh: an option change that lasts for the rest of the script. Option names
 -- are lowercase, without underscores.
 data ZshOptionChange = ZshSetOption String | ZshUnsetOption String | ZshEmulate String
+    | ZshGlobFlag Char Bool -- Letter and whether the flag was enabled (with '-')
     deriving (Eq, Show)
 
 prop_zshOptionChanges1 = zshOptionChanges' "setopt local_options SH_WORD_SPLIT nomatch; unsetopt nomultios"
     == map ZshSetOption ["localoptions", "shwordsplit", "nomatch", "multios"]
 prop_zshOptionChanges2 = zshOptionChanges' "set -eo pipefail -y; set +o noglobsubst"
-    == [ZshSetOption "pipefail", ZshSetOption "shwordsplit", ZshSetOption "globsubst"]
+    == [ZshSetOption "errexit", ZshSetOption "pipefail", ZshSetOption "shwordsplit", ZshSetOption "globsubst"]
 prop_zshOptionChanges3 = zshOptionChanges' "emulate -L zsh -o shwordsplit; emulate rksh; emulate bash"
     == [ZshEmulate "zsh", ZshSetOption "shwordsplit", ZshEmulate "ksh", ZshEmulate "sh"]
 prop_zshOptionChanges4 = null $ zshOptionChanges' "set -- -y \"$@\"; set -A opts -y; set foo -y; emulate -l sh; emulate sh -c 'true'"
@@ -345,7 +364,8 @@ zshOptionChanges' = zshOptionChanges . fromJust . prRoot . pScript . ("#!/bin/zs
 -- as in `init() { setopt ksharrays; }`. A conditional change in a function is
 -- left out, since it usually restores the caller's setting, as in
 -- `(( was_set )) && setopt ksh_arrays`.
-zshOptionChanges root = shebangChanges ++ concatMap zshCommandOptionChanges (topLevel root)
+zshOptionChanges root = resolveZshGlobFlags $
+    zshScriptOptionChanges root ++ concatMap zshCommandOptionChanges (topLevel root)
   where
     topLevel t =
         case t of
@@ -378,19 +398,38 @@ zshOptionChanges root = shebangChanges ++ concatMap zshCommandOptionChanges (top
         || getCommandName t == Just "emulate"
             && any (\w -> take 1 w == "-" && 'L' `elem` w) (map (fromMaybe "" . getLiteralString) $ arguments t)
 
-    shebangChanges =
-        case root of
-            T_Annotation _ _ (T_Script _ (T_Literal _ shebang) _) -> zshShebangOptionChanges shebang
-            T_Script _ (T_Literal _ shebang) _ -> zshShebangOptionChanges shebang
-            _ -> []
+zshScriptOptionChanges root =
+    case root of
+        T_Annotation _ _ (T_Script _ (T_Literal _ shebang) _) -> zshShebangOptionChanges shebang
+        T_Script _ (T_Literal _ shebang) _ -> zshShebangOptionChanges shebang
+        _ -> []
+
+-- Native zsh uses -F to disable globbing and -f to skip startup files.
+-- SH_OPTION_LETTERS uses the sh/ksh spelling -f.
+resolveZshGlobFlags = catMaybes . snd . mapAccumL resolve False
+  where
+    resolve shLetters change =
+        case change of
+            ZshEmulate mode -> (mode `elem` ["sh", "ksh"], Just change)
+            ZshSetOption "shoptionletters" -> (True, Just change)
+            ZshUnsetOption "shoptionletters" -> (False, Just change)
+            ZshGlobFlag letter enabled
+                | letter == (if shLetters then 'f' else 'F') ->
+                    (shLetters, Just $ zshChange (not enabled) "glob")
+                | otherwise -> (shLetters, Nothing)
+            _ -> (shLetters, Just change)
 
 -- #!/bin/zsh -y, #!/usr/bin/env zsh -y, or a long option like
 -- #!/usr/bin/zsh --ksh-arrays, where zsh ignores - and _ in the name
 zshShebangOptionChanges shebang =
-    case words shebang of
-        _ : rest -> flags $ dropWhile (\w -> "zsh" `isSuffixOf` w || "-S" == w) rest
-        [] -> []
+    case interpreterAndArgs of
+        shell : args | shellForExecutable (basename shell) == Just Zsh -> flags args
+        _ -> []
   where
+    interpreterAndArgs =
+        case words shebang of
+            env : args | basename env == "env" -> dropWhile (`elem` ["-S", "--split-string="]) args
+            args -> args
     flags ws =
         case ws of
             w : more | Just name@(_:_) <- stripPrefix "--" w ->
@@ -429,9 +468,8 @@ zshCommandOptionChanges t =
             _ -> Nothing
     -- setopt and unsetopt: flags, then option names. With -m the names are patterns.
     setoptChanges on args =
-        let (flags, names) = span (\w -> take 1 w `elem` ["-", "+"]) args
-        in zshFlagChanges on flags ++
-            if any ('m' `elem`) flags then [] else mapMaybe (zshOptionChange on) names
+        let (changes, flags, names) = zshOptionFlags on args
+        in changes ++ if 'm' `elem` flags then [] else mapMaybe (zshOptionChange on) names
     -- emulate [-lLR] [mode [flags...]]: zsh goes by the first letter after
     -- any r, so `emulate bash` and `emulate rksh` count. With -l it only
     -- lists options, and `emulate sh -c cmd` only applies to that command.
@@ -450,22 +488,36 @@ zshCommandOptionChanges t =
             'z':_ -> Just $ ZshEmulate "zsh"
             _ -> Nothing
 
--- The leading flag words of set and setopt: -y, +y, -o name, +o name and
+-- The leading flag words of set and setopt: -aefFy, +y, -o name, +o name and
 -- clusters like -eo name. Stops at --, -, -A (an array assignment) or the
 -- first other word, since set's other words are positional parameters.
 zshFlagChanges on args =
+    let (changes, _, _) = zshOptionFlags on args in changes
+
+-- Also return the parsed flag letters and the remaining operands for setopt.
+zshOptionFlags on args =
     case args of
-        (w@(c:letters@(_:_)):rest) | c `elem` "-+" && w /= "--" ->
+        "--" : rest -> ([], [], rest)
+        ((c:letters@(_:_)):rest) | c `elem` "-+" ->
             let turnOn = (c == '-') == on
-                letterChanges = [zshChange turnOn "shwordsplit" | 'y' <- letters]
+                letterChanges = concatMap (letterChange turnOn) letters
+                continue extra more =
+                    let (changes, flags, names) = zshOptionFlags on more
+                    in (letterChanges ++ extra ++ changes, letters ++ flags, names)
             in case () of
-                _ | 'A' `elem` letters -> letterChanges
+                _ | 'A' `elem` letters -> (letterChanges, letters, [])
                 _ | 'o' `elem` letters ->
                     case rest of
-                        name:more -> letterChanges ++ maybeToList (zshOptionChange turnOn name) ++ zshFlagChanges on more
-                        [] -> letterChanges
-                _ -> letterChanges ++ zshFlagChanges on rest
-        _ -> []
+                        name:more -> continue (maybeToList $ zshOptionChange turnOn name) more
+                        [] -> (letterChanges, letters, [])
+                _ -> continue [] rest
+        _ -> ([], [], args)
+  where
+    letterChange on 'a' = [zshChange on "allexport"]
+    letterChange on 'e' = [zshChange on "errexit"]
+    letterChange on 'y' = [zshChange on "shwordsplit"]
+    letterChange on c | c `elem` "fF" = [ZshGlobFlag c on]
+    letterChange _ _ = []
 
 -- A name can have "no" in front to mean the opposite, as in noshwordsplit,
 -- though some options start with no themselves, like nomatch
@@ -477,7 +529,8 @@ zshOptionChange on rawName =
         Just rest | rest `elem` knownOptions -> Just $ zshChange (not on) rest
         _ -> Just $ zshChange on name
   where
-    knownOptions = ["shwordsplit", "globsubst", "ksharrays", "multios", "extendedglob", "localoptions"]
+    knownOptions = ["shwordsplit", "globsubst", "ksharrays", "multios", "extendedglob", "localoptions",
+                    "allexport", "errexit", "glob", "pipefail", "shoptionletters"]
 
 zshChange on name = if on then ZshSetOption name else ZshUnsetOption name
 
@@ -488,7 +541,30 @@ prop_setsZshOptionAnywhere1 = setsZshOptionAnywhere "extendedglob" (root "f() { 
     && not (setsZshOptionAnywhere "extendedglob" (root "setopt ksharrays; unsetopt extendedglob"))
   where root = fromJust . prRoot . pScript . ("#!/bin/zsh\n" ++)
 setsZshOptionAnywhere option root =
-    ZshSetOption option `elem` execWriter (doAnalysis (tell . zshCommandOptionChanges) root)
+    ZshSetOption option `elem` zshOptionsInCommands root
+
+zshOptionsInCommands root = execWriter (doAnalysis (tell . zshCommandOptionChanges) root)
+
+prop_zshGeneralOptions1 = hasAllexport params && hasErrexit params && hasPipefail params
+  where params = zshOptionsTest "setopt ALL_EXPORT ERR_EXIT PIPE_FAIL"
+prop_zshGeneralOptions2 = all (not . hasPipefail . zshOptionsTest)
+    ["set -o vi", "set +o pipefail", "setopt +o pipefail", "unsetopt PIPE_FAIL", "shopt -s pipefail",
+     "set -o vi pipefail", "emulate -l sh -o pipefail", "emulate sh -o pipefail -c 'true'"]
+prop_zshGeneralOptions3 = all (hasPipefail . zshOptionsTest)
+    ["set -eo PIPE_FAIL", "unsetopt no_pipe_fail", "emulate -L zsh -o PIPE_FAIL"]
+prop_zshGeneralOptions4 = all (hasNoglob . zshOptionsTest)
+    ["unsetopt GLOB", "setopt NO_GLOB", "set +o GLOB", "set -F", "emulate sh; set -f",
+     "setopt SH_OPTION_LETTERS; set -f"]
+prop_zshGeneralOptions5 = all (not . hasNoglob . zshOptionsTest)
+    ["set -f", "set +F", "set -- -F", "unsetopt NO_GLOB", "emulate ksh; emulate zsh; set -f",
+     "f() { emulate -L sh; set -f; }"]
+prop_zshGeneralOptions6 =
+    hasErrexit (params "#!/bin/zsh -e\ntrue")
+    && hasPipefail (params "#!/usr/bin/env -S zsh5 --pipe-fail\ntrue")
+    && not (hasNoglob (params "#!/bin/zsh -f\ntrue"))
+    && hasZshExtendedGlob (params "#!/bin/zsh --extended-glob\ntrue")
+  where params = makeParameters . defaultSpec . pScript
+zshOptionsTest = makeParameters . defaultSpec . pScript . ("#!/bin/zsh\n" ++)
 
 -- Whether the script starts with a #! line
 hasShebang root =
@@ -517,7 +593,7 @@ containsZshShCompatibility root = any turnsOn $ zshOptionChanges root
         case c of
             ZshSetOption o -> o `elem` ["shwordsplit", "globsubst", "ksharrays"]
             ZshEmulate e -> e `elem` ["sh", "ksh", "csh"]
-            ZshUnsetOption _ -> False
+            _ -> False
 
 -- Whether one of these options is turned on, or one of these shells emulated,
 -- for the rest of the script
@@ -533,7 +609,7 @@ containsZshOption options emulations root = any turnsOn $ zshOptionChanges root
         case c of
             ZshSetOption o -> o `elem` options
             ZshEmulate e -> e `elem` emulations
-            ZshUnsetOption _ -> False
+            _ -> False
 
 -- zsh's MULTIOS sends output to all the redirections of an fd, and a pipe.
 -- It's on unless the script turns it off or emulates another shell.
@@ -552,35 +628,6 @@ containsZshMultiosOff root = any turnsOff $ zshOptionChanges root
 -- zsh with its own rules for unquoted expansions: they aren't split or
 -- globbed, and $array is the whole array.
 isNativeZsh params = shellType params == Zsh && not (hasZshShCompatibility params)
-
-containsAllexport = isOptionSet' "allexport" 'a'
--- Does this script mention 'set -e' anywhere?
--- Used as a hack to disable certain warnings.
-containsErrexit = isOptionSet' "errexit" 'e'
-containsNoglob = isOptionSet' "noglob" 'f'
-
-containsSetOption opt root = isNothing $ doAnalysis (guard . not . isOptionSet) root
-  where
-    isOptionSet t =
-        case t of
-            T_SimpleCommand {}  ->
-                t `isUnqualifiedCommand` "set" &&
-                    (opt `elem` oversimplify t ||
-                        "o" `elem` map snd (getAllFlags t))
-            _ -> False
-
-containsShopt shopt root =
-        isNothing $ doAnalysis (guard . not . isShoptSet) root
-    where
-        isShoptSet t =
-            case t of
-                T_SimpleCommand {}  ->
-                    t `isUnqualifiedCommand` "shopt" &&
-                        (shopt `elem` oversimplify t)
-                _ -> False
-
--- Does this script mention 'shopt -s $opt' or 'set -o $opt' anywhere?
-isOptionSet opt root = containsShopt opt root || containsSetOption opt root
 
 -- Make sure all shells in supportedShellDialects resolve with shellForExecutable
 prop_supportedShellsResolve = isJust $ sequence $ map shellForExecutable supportedShellDialects

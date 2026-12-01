@@ -1,5 +1,5 @@
 # grup dizin depo commit
-base master https://github.com/koalaman/shellcheck 400706c352ba5fc306d93a5266e47901a47868e0
+base master https://github.com/koalaman/shellcheck 29055e4c8285a60340c3058b37a87eecc3c1fe58
 zsh-main ohmyzsh https://github.com/ohmyzsh/ohmyzsh abfce729ab56543b976b08ef34a54b3dc57601a4
 zsh-main prezto https://github.com/sorin-ionescu/prezto a7c61670c3492358bfe1dd793cb891987bbb4f49
 zsh-main zimfw https://github.com/zimfw/zimfw b892020d091f0a6ccb5cc91cff870169063bf975

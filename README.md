@@ -5,9 +5,9 @@ that also checks zsh scripts.** It is not affiliated with or endorsed by the She
 project. Please report problems here, not upstream.
 
 ShellCheck refuses zsh scripts with SC1071. zsherlock checks them with zsh's own rules.
-For bash, sh, dash and ksh it is meant to change nothing: on 9,221 test scripts, with every
-optional check on, its output was the same as that of ShellCheck `400706c`, except for 3
-where a message now lists zsh among the supported shells.
+zsherlock aims to preserve ShellCheck's behavior for bash, sh, dash and ksh. On 9,221
+bash/sh test scripts, with every optional check on, its output matched ShellCheck
+`29055e4` on 9,218 files. The other 3 list zsh among the supported shells in SC1008.
 
 ## What it checks
 
@@ -77,9 +77,9 @@ bash/sh files. `zsh-eval/run.sh` reproduces the parse, output and speed figures,
 |---|---|
 | zsh files that fail to parse | 1 of 2,168, and it is a README, not a script |
 | zsh's own tests, cut into chunks the way zsh's test runner does | of the 2,876 chunks zsh 5.9 accepts, 2,845 get no syntax error |
-| bash/sh output with every optional check on, compared with ShellCheck `400706c` | identical on 9,218 of 9,221 files; the other 3 only list zsh among the supported shells in SC1008 |
+| bash/sh output with every optional check on, compared with ShellCheck `29055e4` | identical on 9,218 of 9,221 files; the other 3 only list zsh among the supported shells in SC1008 |
 | false alarms among 100 random zsh warnings | 33% (main corpus), 47% (the other projects) |
-| time on a fixed sample of 1,500 bash/sh files, side by side with ShellCheck `400706c` | 40% less |
+| wall time on a fixed sample of 1,500 bash/sh files, side by side with ShellCheck `29055e4` | 38% less, the median of three runs |
 
 The false-alarm figures come from labelling random samples by hand, not from the command.
 Two reviewers labelled each sample without seeing each other's labels (Claude and Codex, both
@@ -101,7 +101,7 @@ publish for their branch and for ShellCheck master (`6e9ef7c`) forced to bash:
 |---|---:|---:|---:|
 | their 46 real bugs: a comment with the code they list, on the bug's lines | 38 | 37 | 16 |
 | files that stop parsing (SC1070, SC1072, SC1088 or SC1089) | 0 | 3 | 649 |
-| comments, all levels | 4,426 | 8,600 | 20,372 |
+| comments, all levels | 4,428 | 8,600 | 20,372 |
 
 - zsherlock points at the same 37 bugs as their branch, and at #37, an empty unquoted
   variable in `[ ]` that ShellCheck's SC2086 catches in bash mode. Of the other 8, their

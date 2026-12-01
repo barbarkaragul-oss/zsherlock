@@ -2724,6 +2724,8 @@ prop_checkZshEmptyTestOperands9 =
     ]
   where
     specialTest name = "#!/bin/zsh\n[ $" ++ name ++ " -eq 0 ]"
+prop_checkZshEmptyTestOperands10 =
+    verifyNot checkZshEmptyTestOperands "#!/bin/zsh\nbuiltin float n; [ $n = 0 ]"
 
 checkZshEmptyTestOperands :: Parameters -> Token -> Writer [TokenComment] ()
 checkZshEmptyTestOperands params (T_Condition _ SingleBracket _ condition)
@@ -3206,6 +3208,8 @@ checkUnassignedReferences' includeGlobals params t = warnings
 prop_checkGlobsAsOptions1 = verify checkGlobsAsOptions "rm *.txt"
 prop_checkGlobsAsOptionsZsh1 = verifyNot checkGlobsAsOptions "#!/bin/zsh\nnoglob rm *"
 prop_checkGlobsAsOptionsZsh2 = verify checkGlobsAsOptions "#!/bin/zsh\nrm *"
+prop_checkGlobsAsOptionsZsh3 = verify checkGlobsAsOptions "#!/bin/zsh -f\nrm *"
+prop_checkGlobsAsOptionsZsh4 = verifyNot checkGlobsAsOptions "#!/bin/zsh\nunsetopt GLOB\nrm *"
 prop_checkGlobsAsOptions2 = verify checkGlobsAsOptions "ls ??.*"
 prop_checkGlobsAsOptions3 = verifyNot checkGlobsAsOptions "rm -- *.txt"
 prop_checkGlobsAsOptions4 = verifyNot checkGlobsAsOptions "*.txt"
@@ -5606,6 +5610,16 @@ prop_checkSetESuppressed16 = verifyTree    checkSetESuppressed "set -e; f(){ :; 
 prop_checkSetESuppressed17 = verifyNotTree checkSetESuppressed "set -e; f(){ :; }; g(){ :; }; g f"
 prop_checkSetESuppressed18 = verifyNotTree checkSetESuppressed "set -e; shopt -s inherit_errexit; f(){ :; }; x=$(f)"
 prop_checkSetESuppressed19 = verifyNotTree checkSetESuppressed "set -e; set -o posix; f(){ :; }; x=$(f)"
+prop_checkSetESuppressed20 = verifyTree    checkSetESuppressed "set -e; set -o pipefail; f(){ :; }; x=$(f)"
+prop_checkSetESuppressed21 = verifyTree    checkSetESuppressed "set -e; set +o inherit_errexit; f(){ :; }; x=$(f)"
+prop_checkSetESuppressed22 = verifyTree    checkSetESuppressed "set -e; set -o vi; f(){ :; }; x=$(f)"
+prop_checkSetESuppressed23 = verifyTree    checkSetESuppressed "set -e; set -o noglob; f(){ :; }; x=$(f)"
+prop_checkSetESuppressed24 = verifyNotTree checkSetESuppressed "set -e; shopt -s inherit_errexit; set -o pipefail; f(){ :; }; x=$(f)"
+prop_checkSetESuppressed24B = verifyNotTree checkSetESuppressed "builtin set -e; builtin shopt -s inherit_errexit; builtin set -o pipefail; f(){ :; }; x=$(f)"
+prop_checkSetESuppressed25 = verifyTree    checkSetESuppressed "set -e; shopt -u inherit_errexit; set -o pipefail; f(){ :; }; x=$(f)"
+prop_checkSetESuppressed26 = verifyTree    checkSetESuppressed "set -e; set -euo pipefail; f(){ :; }; x=$(f)"
+prop_checkSetESuppressed27 = verifyTree    checkSetESuppressed "builtin set -e; builtin set -euo pipefail; f(){ :; }; x=$(f)"
+
 checkSetESuppressed params t =
     if hasErrexit params then runNodeAnalysis checkNode params t else []
   where
@@ -5689,6 +5703,8 @@ prop_checkExtraMaskedReturns38 = verifyTree checkExtraMaskedReturns "x=$(time ti
 prop_checkExtraMaskedReturns39 = verifyNotTree checkExtraMaskedReturns "eval \"$(false || echo exit 42)\""
 prop_checkExtraMaskedReturns40 = verifyNotTree checkExtraMaskedReturns "eval \"$(git rev-parse --parseopt -- \"$@\" || echo exit $?)\""
 prop_checkExtraMaskedReturns41 = verifyTree checkExtraMaskedReturns "true \"$(false || cat)\""
+prop_checkExtraMaskedReturnsZsh1 = verifyTree checkExtraMaskedReturns "#!/bin/zsh\nset +o pipefail\nmake | cat"
+prop_checkExtraMaskedReturnsZsh2 = verifyNotTree checkExtraMaskedReturns "#!/bin/zsh\nsetopt PIPE_FAIL\nmake | cat"
 
 checkExtraMaskedReturns params t =
     runNodeAnalysis findMaskingNodes params (removeTransparentCommands t)
@@ -5858,6 +5874,13 @@ prop_checkOverwrittenExitCode8 = verifyNot checkOverwrittenExitCode "[ 1 -eq 2 ]
 prop_checkOverwrittenExitCode9  = verifyNot checkOverwrittenExitCode "[[ -e \"./lockfile\" ]] || retval=$?"
 prop_checkOverwrittenExitCode10 = verifyNot checkOverwrittenExitCode "[ -e \"./lockfile\" ] || retval=$?"
 prop_checkOverwrittenExitCode11 = verifyNot checkOverwrittenExitCode "[ 1 -eq 2 ] && status=$?"
+prop_checkOverwrittenExitCode12 = verify checkOverwrittenExitCode "x; printf '%d' $?; [ $? -eq 0 ]"
+prop_checkOverwrittenExitCode13 = verifyNot checkOverwrittenExitCode "read -r x; [ $? -eq 0 ]"
+prop_checkOverwrittenExitCode14 = verifyNot checkOverwrittenExitCode "x; echo $! > pid; [ $? -eq 0 ]"
+prop_checkOverwrittenExitCode15 = verifyNot checkOverwrittenExitCode "x; printf \"%s\" \"$passwd\" >> /etc/passwd; [ $? -gt 0 ]"
+prop_checkOverwrittenExitCode16 = verifyNot checkOverwrittenExitCode "x & echo $! > /var/something/pid; [ $? -eq 0 ] || ..."
+prop_checkOverwrittenExitCodeZsh1 = verifyCodes checkOverwrittenExitCode [2320] "#!/bin/zsh\nx; builtin printf '%d' $?; [ $? -eq 0 ]"
+prop_checkOverwrittenExitCodeZsh2 = verifyNot checkOverwrittenExitCode "#!/bin/zsh\nx; command printf '%d' $? > log; [ $? -eq 0 ]"
 checkOverwrittenExitCode params t =
     case t of
         T_DollarBraced id _ val | getLiteralString val == Just "?" -> check id
@@ -5895,10 +5918,21 @@ checkOverwrittenExitCode params t =
         all (\c -> CF.doesPostDominate cfga (getId t) c) testIds
 
     isPrinting t =
-        case getCommandBasename t of
-            Just "echo" -> True
-            Just "printf" -> True
-            _ -> False
+        if hasRedirection t == Just True
+        then
+            -- If the command writes somewhere, that's probably what the user wanted to check
+            False
+        else
+            case getCommandBasename t of
+                Just "echo" -> True
+                Just "printf" -> True
+                _ -> False
+
+    hasRedirection :: Token -> Maybe Bool
+    hasRedirection simpleCmd = do
+        -- The CFG annotates exit statuses with their SimpleCommand, so we have to look up the surrounding Redircting:
+        T_Redirecting _ list _ <- getClosestCommand (parentMap params) simpleCmd
+        return . not . null $ list
 
     isInAssignment tokenId =
         let token = Map.lookup tokenId (idMap params)
@@ -5984,6 +6018,8 @@ prop_checkPlusEqualsNumber11 = verify checkPlusEqualsNumber "#!/bin/zsh\nlocal m
 prop_checkPlusEqualsNumber12 = verifyNot checkPlusEqualsNumber "#!/bin/zsh\nCURSOR+=1"
 prop_checkPlusEqualsNumber13 = verify checkPlusEqualsNumber "#!/bin/bash\nCURSOR+=1"
 prop_checkPlusEqualsNumber14 = verify checkPlusEqualsNumber "#!/bin/zsh\nTMOUT=600\nTMOUT+=300"
+prop_checkPlusEqualsNumberZsh15 = verifyNot checkPlusEqualsNumber "#!/bin/zsh\nbuiltin integer n=0; n+=1"
+prop_checkPlusEqualsNumberZsh16 = verify checkPlusEqualsNumber "#!/bin/zsh\ncommand integer n=0; n+=1"
 checkPlusEqualsNumber params t =
     case t of
         T_Assignment id Append var _ word -> sequence_ $ do
