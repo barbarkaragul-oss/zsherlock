@@ -491,6 +491,26 @@ prop_zshShebangIsAccepted = null result
 prop_zshLikeShebangIsRejected = check "#!/usr/bin/zshell\necho $1" == [1071]
 prop_versionedZshShebangIsAccepted = null $ check "#!/usr/bin/zsh-5.9\necho $1"
 
+prop_zshIntendedBraces1 = null $ check "#!/bin/zsh\ngit log HEAD@{upstream}..HEAD @{-1} stash@{0} \"$1\"^{tree} x\\^{tree}"
+prop_zshIntendedBraces2 = null $ check "#!/bin/zsh\nprint -P %F{red}foo%f %D{%H:%M} %{$1%} %20K{blue}x%k %D{\"%a %b\"}"
+prop_zshIntendedBraces3 = null $ check "#!/bin/zsh\ngh api repos/{owner}/{repo}/pulls; docker ps --format {{.Names}}; msg {p}-- foo --{rst}"
+prop_zshIntendedBraces4 = null $ check "#!/bin/zsh\n[[ $1 = (#s){dbg}* || $1 == *{ || $1 == (a|b)}* || $1 == [{]* ]]\ncase $1 in ({) true;; (*}*) true;; esac"
+prop_zshIntendedBraces5 = null $ check "#!/bin/zsh\nsetopt brace_ccl\nfoo {a-z} {abc} x.{txt}"
+prop_zshIntendedBraces6 = null $ check "#!/bin/zsh\ncompadd -M m:{a-z}={A-Z} -- foo"
+prop_zshLoneBraces1 = check "#!/bin/zsh\nfoo '(-a)'{-a, --all}'[x]'" == [1083, 1083]
+prop_zshLoneBraces2 = check "#!/bin/zsh\nfoo $1}/x" == [1083]
+prop_zshLoneBraces3 = check "#!/bin/zsh\n[[ $1 == $2}* ]]" == [1083]
+prop_zshLoneBraces4 = check "#!/bin/zsh\nfoo {a,b{c}" == [1083, 1083, 1083]
+prop_zshUnexpandedBraces1 = check "#!/bin/zsh\n_arguments '(-h --help)'{-h,--help}'[help]' '(--host 1)'{--host=}'[host]'" == [1083, 1083]
+prop_zshUnexpandedBraces2 = check "#!/bin/zsh\nfoo {a,b,c}:'one' {warn}:'two'" == [1083, 1083]
+prop_zshUnexpandedBraces3 = check "#!/bin/zsh\nfoo {a-z}" == [1083, 1083]
+prop_zshUnexpandedBraces4 = check "#!/bin/zsh\ncp a.{txt} b" == [1083, 1083]
+prop_zshUnexpandedBraces5 = check "#!/bin/zsh\nrsync --exclude={.git} a b" == [1083, 1083]
+prop_zshMisplacedBraces1 = check "#!/bin/zsh\nfoo {$1}" == [1083, 1083]
+prop_zshMisplacedBraces2 = check "#!/bin/zsh\nfoo {HOME}/x" == [1083, 1083]
+prop_zshMisplacedBraces3 = check "#!/bin/zsh\nfoo {\"a\":1}" == [1083, 1083]
+prop_bashBracesAreUnchanged = check "#!/bin/bash\ngit log HEAD@{upstream}" == [1083, 1083]
+
 prop_zshDirectiveIsAccepted = null result
   where
     result = checkWithSpec [] emptyCheckSpec {

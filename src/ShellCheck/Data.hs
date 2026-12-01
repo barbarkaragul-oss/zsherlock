@@ -307,7 +307,14 @@ zshCompletionVariables = [
     "_options_set", "_options_unset",
     -- set by _main_complete and _approximate for the completers
     "_matcher_num", "_matchers", "_matcher", "_comp_correct",
-    "_completer", "_completers", "_completer_num"
+    "_completer", "_completers", "_completer_num",
+    -- set by _main_complete, _normal and _tags for the functions they call
+    "curtag", "precommands", "_comp_tags", "_comp_mesg", "_tags_level",
+    "_last_nmatches", "_last_menu_style", "_menu_style", "_def_menu_style",
+    "_saved_exact", "_saved_lastprompt", "_saved_list", "_saved_insert",
+    "_saved_colors", "_saved_colors_set", "_ambiguous_color",
+    -- set by _pick_variant
+    "_cmd_variant"
   ]
 
 -- Globals created by functions shipped with zsh: `autoload -U colors && colors`
@@ -318,7 +325,33 @@ zshCompletionVariables = [
 zshBundledFunctionVariables = [
     "color", "colour", "fg", "fg_bold", "fg_no_bold", "bg", "bg_bold", "bg_no_bold",
     "reset_color", "bold_color", "prompt_theme", "prompt_themes", "prompt_newline",
-    "prompt_opts", "hook_com"
+    "prompt_opts", "hook_com", "user_data",
+    -- vcs_info, for its backends and hooks
+    "usercontext", "rrn", "vcs_comm", "quiltmode", "maxexports"
+  ]
+
+-- Lowercase or mixed case names that come from outside of a zsh script: from
+-- the environment, or as the interface of a well known plugin framework.
+zshForeignVariables = [
+    -- proxies, as read by curl and others
+    "http_proxy", "https_proxy", "ftp_proxy", "all_proxy", "no_proxy", "rsync_proxy",
+    -- Windows
+    "ProgramData", "ProgramFiles", "ProgramW6432", "CommonProgramFiles", "SystemRoot",
+    "SystemDrive", "windir",
+    -- RVM
+    "rvm_path", "rvm_bin_path", "rvm_prefix", "rvm_version", "rvm_ruby_string",
+    -- Zsh Plugin Standard
+    "zsh_loaded_plugins",
+    -- Oh My Zsh: set in .zshrc
+    "plugins",
+    -- Prezto: set by its modules for prompt themes
+    "git_info", "python_info", "ruby_info", "node_info", "editor_info"
+  ]
+
+-- Functions that zsh calls by itself (zshmisc: Special Functions)
+zshHookFunctions = [
+    "chpwd", "periodic", "precmd", "preexec", "zshaddhistory", "zshexit",
+    "zsh_directory_name", "command_not_found_handler"
   ]
 
 -- Arrays (normal, not associative) among all zsh names above, from ${(t)name}.

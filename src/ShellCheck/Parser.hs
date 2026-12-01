@@ -36,7 +36,7 @@ import Control.Monad.Identity
 import Control.Monad.Trans
 import Data.Char
 import Data.Functor
-import Data.List (isPrefixOf, isInfixOf, isSuffixOf, partition, sortBy, intercalate, nub, find, dropWhileEnd)
+import Data.List (isPrefixOf, isInfixOf, isSuffixOf, partition, sortBy, intercalate, nub, find, dropWhileEnd, tails)
 import Data.Maybe
 import Data.Monoid
 import GHC.Exts (sortWith)
@@ -49,6 +49,7 @@ import qualified Control.Monad.Reader as Mr
 import qualified Control.Monad.State as Ms
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import Debug.Trace
 
 import Test.QuickCheck.All (quickCheckAll)
@@ -471,7 +472,10 @@ readConditionContents single =
                                 pos <- getPosition
                                 s <- readVariableName
                                 spacing1
-                                when (s `elem` commonCommands) $
+                                -- zsh: the nm in [[ nm -ne 0 ]] is a variable
+                                zsh <- isZsh
+                                isNumber <- isFollowedBy . choice $ map (try . string) ["-eq", "-ne", "-lt", "-le", "-gt", "-ge"]
+                                when (s `elem` commonCommands && not (zsh && not single && isNumber)) $
                                     parseProblemAt pos WarningC 1014 "Use 'if cmd; then ..' to check exit code, or 'if [[ $(cmd) == .. ]]' to check output.")
 
   where
@@ -759,6 +763,20 @@ prop_a20 = isOk readArithmeticContents "a ? b ? c : d : e"
 prop_a21 = isOk readArithmeticContents "a ? b : c ? d : e"
 prop_a22 = isOk readArithmeticContents "!!a"
 prop_a23 = isOk readArithmeticContents "~0"
+prop_aZsh1 = isOk readScript "#!/bin/zsh\n(( ? )) && (( ! ? )) && x=$((? == 0 ? 1 : 2))\n(( x ? ? : 1 ))"
+prop_aZsh2 = isOk readScript "#!/bin/zsh\nif (( ZINIT[annex-multi-flag:pull-active] >= 1 )) { foo }\n(( a[b/c:d] + e[$f] ))"
+prop_aZsh3 = isOk readScript "#!/bin/zsh\n(( count_$name == 2 || --count_${name}_x > ++num_$y && a_$b++ ))"
+prop_aZsh4 = isOk readScript "#!/bin/zsh\nMAP[multi-flag:pull-active]=0; (( a[b[c]] ))"
+prop_aZsh7 =
+    case debugParse readScript "#!/bin/zsh\n(( OPTS[-q,--quiet] ))" of
+        Right (T_Annotation _ _ (T_Script _ _ [T_Pipeline _ _ [T_Redirecting _ [] (T_Arithmetic _ (TA_Sequence _ [TA_Variable _ "OPTS" [T_NormalWord _ _]]))]])) -> True
+        _ -> False
+prop_aZsh8 =
+    case debugParse readScript "#!/bin/zsh\nOPTS=(); (( OPTS[--quiet] ))" of
+        Right (T_Annotation _ _ (T_Script _ _ [_, T_Pipeline _ _ [T_Redirecting _ [] (T_Arithmetic _ (TA_Sequence _ [TA_Variable _ "OPTS" [TA_Sequence _ [TA_Unary {}]]]))]])) -> True
+        _ -> False
+prop_aZsh5 = not $ isOk readScript "#!/bin/bash\nfoo=$((? == 0))"
+prop_aZsh6 = isWarning readScript "#!/bin/bash\nif (( a[b:c] >= 1 )); then foo; fi"
 readArithmeticContents :: Monad m => SCParser m Token
 readArithmeticContents =
     readSequence
@@ -815,8 +833,14 @@ readArithmeticContents =
         -- zsh: a subscript starting with ( has flags and a pattern, as in
         -- (( a[(I)--force] )), not an arithmetic expression
         zshFlags <- isFollowedBy (zshOnly >> char '(')
-        middle <- readStringForParser $
-            if zshFlags then readIndexSpan else readArithmeticContents
+        zsh <- isZsh
+        middle <- case () of
+            _ | zshFlags -> readStringForParser readIndexSpan
+            -- zsh: the key of an associative array needn't be arithmetic, as
+            -- in (( a[b:c] ))
+            _ | zsh -> try (readStringForParser readArithmeticContents <* lookAhead (char ']'))
+                <|> readStringForParser readIndexSpan
+            _ -> readStringForParser readArithmeticContents
         char ']'
         id <- endSpan start
         return $ T_UnparsedIndex id pos middle
@@ -862,11 +886,30 @@ readArithmeticContents =
     readArithTerm = readZshArithTerm <|> readGroup <|> readVariable <|> readExpansion
 
     -- zsh: [#16] and [##16] set the output base, as in $(( [##16] 255 )),
-    -- #name is the code of the first character of $name, and name(...)
-    -- calls a math function
+    -- #name is the code of the first character of $name, name(...) calls a
+    -- math function, and ? is the exit status
     readZshArithTerm = do
         zshOnly
-        outputBase <|> characterCode <|> mathFunction
+        outputBase <|> characterCode <|> mathFunction <|> exitStatus <|> computedName
+    exitStatus = do
+        start <- startSpan
+        str <- string "?"
+        id <- endSpan start
+        spacing
+        return $ TA_Expansion id [T_Literal id str]
+    -- A name that's put together, as in (( count_$name++ ))
+    computedName = do
+        start <- startSpan
+        first <- try $ nameLiteral <* lookAhead (char '$')
+        rest <- many1 (readNormalDollar <|> nameLiteral)
+        id <- endSpan start
+        spacing
+        return $ TA_Expansion id (first : rest)
+    nameLiteral = do
+        start <- startSpan
+        str <- readVariableName
+        id <- endSpan start
+        return $ T_Literal id str
     outputBase = do
         start <- startSpan
         base <- try $ do
@@ -1503,6 +1546,10 @@ prop_readSingleQuoted = isOk readSingleQuoted "'foo bar'"
 prop_readSingleQuoted2 = isWarning readSingleQuoted "'foo bar\\'"
 prop_readSingleQuoted4 = isWarning readNormalWord "'it's"
 prop_readSingleQuoted5 = isWarning readSimpleCommand "foo='bar\ncow 'arg"
+prop_readSingleQuotedZsh1 = isOk readScript "#!/bin/zsh\n[[ $x == '\\' || $x == *'\\'* ]] && sed 's/a/\\'$'\n/' && foo '/  \\'"
+prop_readSingleQuotedZsh2 = isWarning readScript "#!/bin/zsh\necho 'the mirror\\''s file'"
+prop_readSingleQuotedZsh3 = isWarning readScript "#!/bin/zsh\necho 'it\\'s fine"
+prop_readSingleQuotedZsh4 = isWarning readScript "#!/bin/bash\n[[ $x == '\\' ]]"
 prop_readSingleQuoted6 = isOk readSimpleCommand "foo='bar cow 'arg"
 prop_readSingleQuoted7 = isOk readSingleQuoted "'foo\x201C\&bar'"
 prop_readSingleQuoted8 = isWarning readSingleQuoted "'foo\x2018\&bar'"
@@ -1691,6 +1738,12 @@ prop_readGlob7 = isOk readGlob "[^[]"
 prop_readGlob8 = isOk readGlob "[*?]"
 prop_readGlob9 = isOk readGlob "[!]^]"
 prop_readGlob10 = isOk readGlob "[]]"
+prop_readGlobZsh1 = isOk readScript "#!/bin/zsh\n[[ $x == [{]* || $x == *[^}]* || $x == [^{}]## ]]"
+prop_readGlobZsh2 = isWarning readScript "#!/bin/bash\n[[ $x == [{]* ]]"
+prop_readGlobZsh3 =
+    case debugParse readScript "#!/bin/zsh\nls x[{a,b}]" of
+        Right (T_Annotation _ _ (T_Script _ _ [T_Pipeline _ _ [T_Redirecting _ [] (T_SimpleCommand _ _ [_, T_NormalWord _ [_, _, T_BraceExpansion {}, _]])]])) -> True
+        _ -> False
 readGlob = readExtglob <|> readSimple <|> readClass <|> readGlobbyLiteral
     where
         readSimple = do
@@ -1703,13 +1756,20 @@ readGlob = readExtglob <|> readSimple <|> readClass <|> readGlobbyLiteral
             char '['
             negation <- charToString (oneOf "!^") <|> return ""
             leadingBracket <- charToString (oneOf "]") <|> return ""
-            s <- many (predefined <|> readNormalLiteralPart "]" <|> globchars)
+            s <- many (predefined <|> readNormalLiteralPart "]" <|> globchars <|> zshBrace)
             guard $ not (null leadingBracket) || not (null s)
             char ']'
             id <- endSpan start
             return $ T_Glob id $ "[" ++ concat (negation:leadingBracket:s) ++ "]"
           where
            globchars = charToString $ oneOf $ "![" ++ extglobStartChars
+           -- zsh: [{}] matches a brace, but the {a,b} in [{a,b}] is expanded first
+           zshBrace = try $ do
+               zshOnly
+               lookAhead $ oneOf "{}"
+               expands <- quietlyFollowedBy readBraced
+               guard $ not expands
+               charToString $ oneOf "{}"
            predefined = do
               try $ string "[:"
               s <- many1 letter
@@ -1816,7 +1876,15 @@ readSingleEscaped = do
     x <- lookAhead anyChar
 
     case x of
-        '\'' -> parseProblemAt pos InfoC 1003 "Want to escape a single quote? echo 'This is how it'\\''s done'.";
+        '\'' -> do
+            -- zsh: '\' and '\'$'\n' are just that, but it\'s and it\''s aren't
+            zsh <- isZsh
+            intended <- isFollowedBy $ do
+                char '\''
+                optional $ char '\''
+                eof <|> void (satisfy $ not . isAlphaNum)
+            unless (zsh && intended) $
+                parseProblemAt pos InfoC 1003 "Want to escape a single quote? echo 'This is how it'\\''s done'."
         _ -> return ()
 
     return [s]
@@ -2523,12 +2591,15 @@ readIoFile = called "redirection" $ do
 
 readIoVariable = try $ do
     char '{'
-    x <- readVariableName
+    -- zsh: {1}>&- closes the file descriptor in $1
+    x <- (zshOnly >> many1 digit) <|> readVariableName
     char '}'
     return $ "{" ++ x ++ "}"
 
 readIoSource = try $ do
     x <- string "&" <|> readIoVariable <|> many digit
+    -- zsh: `exec {fd} >&-` is the same as `exec {fd}>&-`
+    when ("{" `isPrefixOf` x) . optional $ zshOnly >> many1 (oneOf " \t")
     lookAhead $ void readIoFileOp <|> void (string "<<")
     return x
 
@@ -2539,6 +2610,11 @@ prop_readIoRedirect4 = isOk readIoRedirect "&> lol"
 prop_readIoRedirect5 = isOk readIoRedirect "{foo}>&2"
 prop_readIoRedirect6 = isOk readIoRedirect "{foo}<&-"
 prop_readIoRedirect7 = isOk readIoRedirect "{foo}>&1-"
+prop_readIoRedirectZsh1 = isOk readScript "#!/bin/zsh\nexec {fd} >&- {THEFD} < <(foo)\nf() { exec {1}>&-; }"
+prop_readIoRedirectZsh2 = isWarning readScript "#!/bin/zsh\necho {fd} 2> file"
+prop_readIoRedirectZsh3 = isWarning readScript "#!/bin/bash\nexec {fd} >&-"
+prop_readIoRedirectZsh4 = isWarning readScript "#!/bin/bash\nexec {1}>&-"
+prop_readIoRedirectZsh5 = isOk readScript "#!/bin/zsh\n{ls} > file"
 readIoRedirect = do
     notFollowedBy2 (zshOnly >> readZshNumericRange)
     start <- startSpan
@@ -4797,8 +4873,13 @@ parseShell env name contents = do
     case result of
         Right (script, userstate) -> do
             let isScriptLevelDisabled c = isAnnotationIgnoringCode (codeForParseNote c) script
+                notes = nub $ parseNotes userstate ++ parseProblems state
+                intended = if parseShellType userstate == Zsh
+                    then intendedZshBraces (positionMap userstate) notes script
+                    else Set.empty
+                isIntendedBrace (ParseNote start _ _ code _) = code == 1083 && start `Set.member` intended
             return newParseResult {
-                prComments = map toPositionedComment $ filter (not . isScriptLevelDisabled) $ nub $ parseNotes userstate ++ parseProblems state,
+                prComments = map toPositionedComment $ filter (not . isIntendedBrace) $ filter (not . isScriptLevelDisabled) notes,
                 prTokenPositions = Map.map startEndPosToPos (positionMap userstate),
                 prRoot = Just script
             }
@@ -4824,6 +4905,117 @@ notesForContext list = zipWith ($) [first, second] [(pos, str) | ContextName pos
         "Couldn't parse this " ++ str ++ ". Fix to allow more checks."
     second (pos, str) = ParseNote pos pos InfoC 1009 $
         "The mentioned syntax error was in this " ++ str ++ "."
+
+-- In zsh, the positions of literal braces (SC1083) that are there on purpose.
+--
+-- The warning is for what's left of a group or function body that didn't work
+-- out, as in `foo }`, and for expansions that don't expand, as in `{a, b}`.
+-- These leave a brace alone in its word. A pair of braces in the same word is
+-- usually meant: a git revision like HEAD@{upstream}, a prompt escape like
+-- %F{red} or a template like repos/{owner}/{repo}. zsh keeps them as they are.
+-- Pairs that look like an expansion, a variable or JSON are still reported.
+intendedZshBraces :: Map.Map Id (SourcePos, SourcePos) -> [ParseNote] -> Token -> Set.Set SourcePos
+intendedZshBraces positions notes script
+    | Set.null reported = Set.empty
+    | hasBraceCcl = Set.fromList pairs
+    | otherwise = Set.fromList pairs `Set.difference` Set.fromList suspects
+  where
+    reported = Set.fromList [start | ParseNote start _ _ 1083 _ <- notes]
+    position t = fst <$> Map.lookup (getId t) positions
+    tokens = Ms.execState (doAnalysis (\t -> Ms.modify (t:)) script) []
+    pairs = concatMap intendedIn tokens
+    suspects = concatMap suspectsIn tokens
+
+    isBrace c t = case t of
+        -- An escaped brace is also a literal one, but it's not reported
+        T_Literal _ [x] -> x == c && maybe False (`Set.member` reported) (position t)
+        _ -> False
+    isAnyBrace t = isBrace '{' t || isBrace '}' t
+    positionsOf = mapMaybe position
+
+    intendedIn t = case t of
+        T_NormalWord _ parts | Just found <- pairsOf parts ->
+            concat [positionsOf [open, close] | (_, open, _, close) <- found]
+        -- The braces of a pattern can't be a group
+        TC_Binary _ DoubleBracket _ _ (T_NormalWord _ parts) -> positionsOf $ inPattern parts
+        T_CaseExpression _ _ cases ->
+            concat [positionsOf $ inPattern parts | (_, patterns, _) <- cases, T_NormalWord _ parts <- patterns]
+        _ -> []
+    -- Except for the one in `$foo}`
+    inPattern parts = [x | (previous, x) <- zip (Nothing : map Just parts) parts, isAnyBrace x, not $ isUnbraced previous]
+    isUnbraced (Just (T_DollarBraced _ False _)) = True
+    isUnbraced _ = False
+
+    suspectsIn t = case t of
+        T_NormalWord _ parts | Just found <- pairsOf parts ->
+            concat [positionsOf [open, close] | pair@(_, open, _, close) <- found, isSuspicious parts pair]
+        T_SimpleCommand _ _ words -> amongExpansions words
+        T_Array _ words -> amongExpansions words
+        T_ForIn _ _ words _ -> amongExpansions words
+        _ -> []
+    -- With {a,b} in the command, {c} may well be one that someone shortened
+    amongExpansions words =
+        if null [() | T_NormalWord _ parts <- words, T_BraceExpansion {} <- parts]
+        then []
+        else concat [positionsOf [open, close] |
+            T_NormalWord _ parts <- words, Just found <- [pairsOf parts],
+            (before, open, _, close) <- found, not $ isRevisionOrEscape before]
+
+    -- The pairs of braces in a word: what's before it, the {, what's inside, the }.
+    -- Nothing if there's a brace that's not in a pair.
+    pairsOf parts = go [] [] [] parts
+      where
+        go found stack _ [] = if null stack then Just found else Nothing
+        go found stack before (x:rest)
+            | isBrace '{' x = go found ((before, x):stack) (x:before) rest
+            | isBrace '}' x = case stack of
+                (start, open):outer ->
+                    go ((start, open, reverse $ takeWhile (\t -> getId t /= getId open) before, x):found) outer (x:before) rest
+                [] -> Nothing
+            | otherwise = go found stack (x:before) rest
+
+    -- What's before is in reverse order
+    isRevisionOrEscape before = case before of
+        T_Literal _ s : _ -> case reverse s of
+            '@':_ -> True
+            '^':_ -> True
+            '%':_ -> True
+            -- %F{red}, %20K{blue}, %D{%H:%M}
+            c:s' | isAlpha c -> "%" `isPrefixOf` dropWhile (\x -> isDigit x || x == '-') s'
+            _ -> False
+        _ -> False
+
+    isSuspicious parts (before, _, content, _) =
+        not (isRevisionOrEscape before) && (case (before, content) of
+            -- {-a} or {--all} in a completion
+            (_, T_Literal _ ('-':_) : _) -> True
+            -- {$foo}, {FOO}: a misplaced or missing $
+            (_, [T_DollarBraced _ False _]) -> True
+            (_, [T_Literal _ s]) | length s > 1 && any isUpper s && all (\x -> isUpper x || isDigit x || x == '_') s -> True
+            -- {"foo":1}
+            (_, quoted : T_Literal _ (':':_) : _) | isQuoted quoted -> True
+            -- {a-z} needs BRACE_CCL to expand
+            ([], [T_Literal _ s]) | length parts == 3 && isRange s -> True
+            -- foo.{txt}, --exclude={.git}
+            (T_Literal _ s : _, [T_Literal _ inner]) ->
+                all (\x -> isAlphaNum x || x `elem` "._-*/") inner
+                    && (("." `isSuffixOf` s && all isAlphaNum inner) || ("-" `isPrefixOf` s && "=" `isSuffixOf` s))
+            _ -> False)
+    isQuoted t = case t of
+        T_DoubleQuoted {} -> True
+        T_SingleQuoted {} -> True
+        _ -> False
+    isRange (a:'-':b:rest) = isAlphaNum a && isAlphaNum b && (null rest || isRange rest)
+    isRange _ = False
+
+    -- With BRACE_CCL, {abc} expands to a b c
+    hasBraceCcl = any setsBraceCcl tokens
+    setsBraceCcl t = case t of
+        T_SimpleCommand _ _ words ->
+            let names = mapMaybe getLiteralString words
+            in any (`elem` ["setopt", "set", "emulate"]) names
+                && "braceccl" `elem` map (map toLower . filter (/= '_')) names
+        _ -> False
 
 -- Go over all T_UnparsedIndex and reparse them as either arithmetic or text
 -- depending on declare -A statements.
@@ -4865,12 +5057,25 @@ reparseIndicesWith extraAssociative root = process root
                 process idx -- Recursively parse for cases like x[y[z=1]]=1
             _ -> return word
 
+    -- Names that this script sets as a whole. Only these are certain to be
+    -- something else than an associative array that's made elsewhere.
+    ownNames = Set.fromList [name | T_Assignment _ _ name [] _ <- tokens]
+    tokens = Ms.execState (analyze (\t -> Ms.modify (t:)) blank return root) []
+
     parsed name pos src = do
         zsh <- isZsh
         -- zsh: subscripts starting with ( have flags, as in a[(i)foo]
-        if isAssociative name || (zsh && "(" `isPrefixOf` src)
-            then subParse pos (called "associative array index" $ readIndexSpan) src
-            else subParse pos (called "arithmetic array index expression" $ optional space >> readArithmeticContents) src
+        case () of
+            _ | isAssociative name || (zsh && "(" `isPrefixOf` src) -> key
+            -- zsh: OPTS[-q,--quiet] doesn't decrement quiet
+            _ | zsh && hasLongOption src && not (name `Set.member` ownNames) -> key
+            -- zsh: what isn't arithmetic is the key of an associative array
+            _ | zsh -> forgetOnFailure (subParse pos (arithmetic <* eof) src) <|> key
+            _ -> subParse pos arithmetic src
+      where
+        key = subParse pos (called "associative array index" $ readIndexSpan) src
+        arithmetic = called "arithmetic array index expression" $ optional space >> readArithmeticContents
+        hasLongOption s = or ["--" `isPrefixOf` x && any isAlpha (take 1 $ drop 2 x) | x <- tails s]
 
 reattachHereDocs root map =
     doTransform f root

@@ -43,6 +43,7 @@ import Data.Maybe
 import Data.Semigroup
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map as Map
+import qualified Data.Set as Set
 
 import Test.QuickCheck.All (forAllProperties)
 import Test.QuickCheck.Test (maxSuccess, quickCheckWithResult, stdArgs)
@@ -113,6 +114,9 @@ data Parameters = Parameters {
     hasZshMultios :: Bool,
     -- A linear (bad) analysis of data flow
     variableFlow       :: [StackData],
+    -- The names that this script sets or declares as a whole, rather than
+    -- only element by element as in arr[key]=value
+    wholeAssignments   :: Set.Set String,
     -- A map from Id to Token
     idMap              :: Map.Map Id Token,
     -- A map from Id to parent Token
@@ -279,6 +283,16 @@ makeParameters spec = params
         idMap = getTokenMap root,
         parentMap = getParentTree root,
         variableFlow = getVariableFlow params root,
+        wholeAssignments =
+            let isElement t = case t of
+                    T_Assignment _ _ _ (_:_) _ -> True
+                    TA_Assignment _ _ lhs _ -> isElement lhs
+                    TA_Unary _ _ x -> isElement x
+                    TA_Variable _ _ (_:_) -> True
+                    -- ${name[key]:=value}
+                    T_DollarBraced _ _ l -> '[' `elem` takeWhile (`notElem` "=:") (concat $ oversimplify l)
+                    _ -> False
+            in Set.fromList [name | Assignment (_, t, name, _) <- variableFlow params, not $ isElement t],
         tokenPositions = asTokenPositions spec,
         cfgAnalysis = do
             guard $ extendedAnalysisMode /= ExtendedAnalysisNone
@@ -1356,6 +1370,14 @@ getZshBracedReference s =
     dropFlags ('(':rest) = drop 1 $ dropWhile (/= ')') rest
     dropFlags x = x
 
+-- zsh: the key in name[key] is arithmetic for a normal array or a string, and a
+-- string for an associative array. This is whether name is known not to be an
+-- associative array. Otherwise another file may declare it as one.
+isZshIndexedName :: Parameters -> String -> Bool
+isZshIndexedName params name =
+    name `Set.member` wholeAssignments params
+        || name `elem` zshInternalVariables && name `notElem` zshAssociativeArrays
+
 -- Variables modified by zsh-specific commands, or by bash commands that take
 -- different flags in zsh. Everything else is as in getModifiedVariables.
 prop_getZshModifiedVariables1 = zshModifiedNames "read -A arr" == ["arr"]
@@ -1377,6 +1399,10 @@ prop_getZshModifiedVariables16 = zshModifiedNames "builtin read -A arr" == ["arr
 prop_getZshModifiedVariables17 = zshModifiedNames "zsystem flock -f lockfd file" == ["lockfd"]
 prop_getZshModifiedVariables18 = zshModifiedNames "_wanted -V tag expl 'd' compadd a" == ["expl"]
 prop_getZshModifiedVariables19 = zshModifiedNames "_requested tag" == []
+prop_getZshModifiedVariables20 = zshModifiedNames "read -q \"yn?Disable $key now? \"" == ["yn"]
+prop_getZshModifiedVariables21 = zshModifiedNames "read \"$name?Prompt\" \"a$b\"" == ["REPLY"]
+prop_getZshModifiedVariables22 = zshModifiedNames "_pick_variant -r variant gnu='Free Soft' unix --version" == ["variant"]
+prop_getZshModifiedVariables23 = zshModifiedNames "_call_function ret _foo; sysread -i $fd -c n buf; zstat -A st file; zselect -a ready -r 0" == ["ret", "n", "buf", "st", "ready"]
 zshModifiedNames s = [name | (_, _, name, _) <- concatMap getZshModifiedVariables (allTokens s)]
   where
     allTokens s = execWriter $ doAnalysis (tell . (:[])) $ fromJust . prRoot . pScript $ "#!/bin/zsh\n" ++ s
@@ -1415,6 +1441,13 @@ zshCommandAssignments base id prefix name args =
         "zformat" -> return . maybeToList $ named DataString =<< (afterFlag 'f' args `mplus` afterFlag 'F' args `mplus` afterFlag 'a' args)
         "strftime" -> return . maybeToList $ named DataString =<< afterFlag 's' args
         "sysopen" -> return . maybeToList $ named DataString =<< afterFlag 'u' args
+        "sysread" -> return $ maybeToList (named DataString =<< afterFlag 'c' args) ++ sysreadName
+        "syswrite" -> return . maybeToList $ named DataString =<< afterFlag 'c' args
+        "zstat" -> return . maybeToList $ named DataArray =<< (afterFlag 'A' args `mplus` afterFlag 'H' args)
+        "zselect" -> return . maybeToList $ named DataArray =<< (afterFlag 'a' args `mplus` afterFlag 'A' args)
+        -- compsys functions that take the name of a variable to set
+        "_pick_variant" -> return . maybeToList $ named DataString =<< afterFlag 'r' args
+        "_call_function" -> return . maybeToList $ named DataString =<< listToMaybe args
         "zsystem" -> return . maybeToList $ named DataString =<< afterFlag 'f' args
         "zparseopts" -> return zparseoptsNames
         "zstyle" -> return zstyleNames
@@ -1457,13 +1490,26 @@ zshCommandAssignments base id prefix name args =
     -- With no names, REPLY (or reply with -A) is set. -e assigns nothing.
     readNames =
         let (options, rest) = readOptions [] args
-            names = [(t, takeWhile (/= '?') s) | t <- rest, Just s <- [literal t]]
+            names = [(t, takeWhile (/= '?') s) | t <- rest, Just s <- [literal t `mplus` withPrompt t]]
             valid = [(t, s) | (t, s) <- names, isVariableName s]
         in if 'e' `elem` options || 'E' `elem` options && null valid then [] else
             case valid of
                 [] -> [(base, base, if 'A' `elem` options then "reply" else "REPLY", DataString SourceExternal)]
                 ((t, s):more) | 'A' `elem` options -> [(base, t, s, DataArray SourceExternal)]
                 _ -> [(base, t, s, DataString SourceExternal) | (t, s) <- valid]
+    -- The prompt in "name?prompt" can have expansions, but not the name
+    withPrompt t = do
+        s <- getLiteralStringExt (const $ return "\0") t
+        guard $ '?' `elem` takeWhile (/= '\0') s
+        return s
+    -- sysread [-c count] [-i in] [-o out] [-s size] [-t timeout] [name]
+    sysreadName = case dropSysreadOptions args of
+        [] -> [(base, base, "REPLY", DataString SourceExternal)]
+        t:_ -> maybeToList $ named DataString t
+    dropSysreadOptions list = case list of
+        (t:_:rest) | Just ['-', _] <- literal t -> dropSysreadOptions rest
+        (t:rest) | Just ('-':_) <- literal t -> dropSysreadOptions rest
+        _ -> list
     readOptions acc list =
         case list of
             (t:rest) | Just s <- literal t, s `elem` ["-", "--"] -> (acc, rest)
