@@ -43,6 +43,7 @@ import Data.Functor.Identity
 import qualified Data.Graph.Inductive.Graph as G
 import Data.List
 import Data.Maybe
+import Data.Monoid (Any(..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
@@ -365,6 +366,10 @@ prop_checkGrepReZsh1 = verifyNot checkGrepRe "#!/bin/zsh\ngit branch | grep '* '
 prop_checkGrepReZsh2 = verify checkGrepRe "#!/bin/zsh\ngrep '*foo*' file"
 prop_checkGrepReZsh3 = verify checkGrepRe "#!/bin/bash\ngit branch | grep '* '"
 
+prop_checkGrepReZshExtendedStar = verifyCodes checkGrepRe
+    "#!/bin/zsh\ngrep -E '^*' file" [2063]
+prop_checkGrepReZshPerlStar = verifyCodes checkGrepRe
+    "#!/bin/zsh\ngrep --perl-regexp '*' file" [2063]
 checkGrepRe = CommandCheck (Basename "grep") check where
     check cmd = f cmd (arguments cmd)
     -- --regex=*(extglob) doesn't work. Fixme?
@@ -388,7 +393,7 @@ checkGrepRe = CommandCheck (Basename "grep") check where
         unless (any (`elem` flags) grepGlobFlags) $ do
             let string = concat $ oversimplify re
             isZsh <- asks $ (== Zsh) . shellType
-            if isZsh && isLiteralStar string then
+            if isZsh && not (any (`elem` flags) otherRegexModes) && isLiteralStar string then
                 return ()
               else if isConfusedGlobRegex string then
                 warn (getId re) 2063 "Grep uses regex, but this looks like a glob."
@@ -398,7 +403,8 @@ checkGrepRe = CommandCheck (Basename "grep") check where
                     "Note that unlike globs, " ++ [char] ++ "* here matches '" ++ [char, char, char] ++ "' but not '" ++ wordStartingWith char ++ "'."
       where
         flags = map snd $ getAllFlags cmd
-        -- A star at the start is a plain one: grep '* ' finds the current branch
+        otherRegexModes = ["E", "extended-regexp", "P", "perl-regexp"]
+        -- BRE treats a leading star as literal. ERE and PCRE do not.
         isLiteralStar s = s == "*" || any (`isPrefixOf` s) ["* ", "^*"]
         grepGlobFlags = ["fixed-strings", "F", "include", "exclude", "exclude-dir", "o", "only-matching"]
 
@@ -504,6 +510,10 @@ prop_checkTrapQuotes20 = verifyNot checkTrapQuotes "f() { declare -gr num; }; f;
 prop_checkTrapQuotesZsh5 = verifyNot checkTrapQuotes "#!/bin/zsh\ntrap \"rmdir ${(qqq)dir} 2>/dev/null; return 1\" INT"
 prop_checkTrapQuotesZsh6 = verify checkTrapQuotes "#!/bin/zsh\ntrap \"rmdir ${(f)dir}\" INT"
 prop_checkTrapQuotesZsh7 = verify checkTrapQuotes "#!/bin/zsh\ntrap \"rmdir $dir\" INT"
+prop_checkTrapQuotesZshSeparateExpansions = verifyCodes checkTrapQuotes
+    "#!/bin/zsh\ntrap \"print -r -- ${(q)file} $phase\" INT" [2064]
+prop_checkTrapQuotesZshNestedQuote = verifyCodes checkTrapQuotes
+    "#!/bin/zsh\ntrap \"print -r -- ${mode:-${(q)file}$phase}\" INT" [2064]
 checkTrapQuotes = CommandCheck (Exactly "trap") check where
     check t = do
         params <- ask
@@ -515,16 +525,13 @@ checkTrapQuotes = CommandCheck (Exactly "trap") check where
         && any ((`elem` [Just "EXIT", Just "0"]) . getLiteralString) (drop 1 $ arguments t)
     f (x:_) = checkTrap x
     f _ = return ()
-    checkTrap (T_NormalWord _ [T_DoubleQuoted _ rs]) = do
-        params <- ask
-        unless (shellType params == Zsh && any isZshQuoted rs) $ mapM_ checkExpansions rs
+    checkTrap (T_NormalWord _ [T_DoubleQuoted _ rs]) = mapM_ checkExpansions rs
     checkTrap _ = return ()
-    -- zsh: with ${(q)file}, it's clear that it's meant to be expanded now
-    isZshQuoted x =
-        case x of
-            T_DollarBraced _ _ l -> case concat $ oversimplify l of
-                '(':rest -> 'q' `elem` zshFlagLetters rest || any isZshQuoted (getWordParts l)
-                _ -> any isZshQuoted $ getWordParts l
+    -- Quote flags on this expansion can intentionally insert a value now.
+    -- Another expansion, including one in the same action, needs its own check.
+    isZshQuoted word =
+        case concat $ oversimplify word of
+            '(':rest -> 'q' `elem` zshFlagLetters rest
             _ -> False
     warning id = warn id 2064 "Use single quotes, otherwise this expands now rather than when signalled."
     checkExpansions (T_DollarExpansion id _) = warning id
@@ -532,7 +539,7 @@ checkTrapQuotes = CommandCheck (Exactly "trap") check where
     checkExpansions (T_DollarBraced id _ word) = do
         params <- ask
         let name = concat $ oversimplify word
-        unless (isVariableName name && isReadonly params id name) $
+        unless (shellType params == Zsh && isZshQuoted word || isVariableName name && isReadonly params id name) $
             warning id
     checkExpansions (T_DollarArithmetic id _) = warning id
     checkExpansions _ = return ()
@@ -1086,27 +1093,34 @@ prop_checkAliasesUsesArgsZsh2 = verifyNot checkAliasesUsesArgs "#!/bin/zsh\nalia
 prop_checkAliasesUsesArgsZsh3 = verify checkAliasesUsesArgs "#!/bin/zsh\nalias a='cp $1 /a'"
 prop_checkAliasesUsesArgsZsh4 = verify checkAliasesUsesArgs "#!/bin/zsh\nalias a='awk \"{print $1}\"'"
 prop_checkAliasesUsesArgsZsh5 = verify checkAliasesUsesArgs "#!/bin/bash\nalias a=\"ps | awk '{print \\$1}'\""
-checkAliasesUsesArgs = CommandCheck (Exactly "alias") (f . arguments)
+prop_checkAliasesUsesArgsZshCallOutsideFunction = verify checkAliasesUsesArgs
+    "#!/bin/zsh\nalias a='f() { print -- \"$1\"; }; f \"$1\"'"
+prop_checkAliasesUsesArgsZshAnonymousArguments = verify checkAliasesUsesArgs
+    "#!/bin/zsh\nalias a='() { print -- \"$1\"; } \"$1\"'"
+checkAliasesUsesArgs = CommandCheck (Exactly "alias") (mapM_ checkArg . arguments)
   where
     re = mkRegex "\\$\\{?[0-9*@]"
-    f = mapM_ checkArg
     checkArg arg = do
         isZsh <- asks $ (== Zsh) . shellType
-        let string = getLiteralStringDef "_" arg
-            code = if isZsh then dropQuoted string else string
-        when ('=' `elem` string && code `matches` re && not (isZsh && string `matches` function)) $
-                err (getId arg) 2142
-                    "Aliases can't use positional parameters. Use a function."
-    -- zsh: the $1 in awk '{print $1}' is for awk, and the one in f() { x $1 } for f
-    function = mkRegex "[A-Za-z0-9_-]+ *\\(\\) *\\{"
-    dropQuoted s =
-        case s of
-            '\\' : c : rest -> '\\' : c : dropQuoted rest
-            '"' : rest -> let (quoted, after) = break (== '"') rest in '"' : quoted ++ take 1 after ++ dropQuoted (drop 1 after)
-            '\'' : rest | (_, _:after) <- break (== '\'') rest -> dropQuoted after
-            c : rest -> c : dropQuoted rest
-            [] -> []
+        let text = getLiteralStringDef "_" arg
+        case break (== '=') text of
+            (_, '=':code) | if isZsh then code `matches` re && usesCallerArgs code else text `matches` re ->
+                err (getId arg) 2142 "Aliases can't use positional parameters. Use a function."
+            _ -> return ()
 
+    usesCallerArgs code = fromMaybe True $ do
+        script <- parseZshFragment code
+        let parents = getParentTree script
+            usesArgs t@(T_DollarBraced _ _ body) =
+                let ref = getBracedReference $ concat $ oversimplify body
+                    path = NE.toList $ getPath parents t
+                in (ref `elem` ["@", "*"] || not (null ref) && all isDigit ref)
+                    && not (any hasOwnArgs $ zip path $ drop 1 path)
+            usesArgs _ = False
+            hasOwnArgs (_, T_Function {}) = True
+            hasOwnArgs (child, T_AnonymousFunction _ _ body) = getId child == getId body
+            hasOwnArgs _ = False
+        return . getAny . snd $ evalRWS (doAnalysis (tell . Any . usesArgs) script) () ()
 
 prop_checkAliasesExpandEarly1 = verify checkAliasesExpandEarly "alias foo=\"echo $PWD\""
 prop_checkAliasesExpandEarly2 = verifyNot checkAliasesExpandEarly "alias -p"

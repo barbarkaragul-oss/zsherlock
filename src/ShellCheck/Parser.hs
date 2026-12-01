@@ -960,8 +960,9 @@ readArithmeticContents =
         start <- startSpan
         first <- readAssignment
         rest <- readContinuation first
-        id <- endSpan start
-        return $ if null rest then first else TA_Sequence id (first:rest)
+        if null rest then return first else do
+            id <- endSpan start
+            return $ TA_Sequence id (first:rest)
     readContinuation previous = option [] . try $ do
         zshOnly
         next <- lookAhead anyChar

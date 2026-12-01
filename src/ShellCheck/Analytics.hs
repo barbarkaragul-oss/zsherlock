@@ -949,6 +949,10 @@ prop_checkRedirectToSameZsh1 = verifyNot checkRedirectToSame "#!/bin/zsh\nprint 
 prop_checkRedirectToSameZsh2 = verifyNot checkRedirectToSame "#!/bin/zsh\nstty -ixon <$TTY >$TTY"
 prop_checkRedirectToSameZsh3 = verify checkRedirectToSame "#!/bin/zsh\nsort $file > $file"
 prop_checkRedirectToSameZsh4 = verify checkRedirectToSame "#!/bin/bash\nprint demo > demo"
+prop_checkRedirectToSameZshPrintPipeline = verify checkRedirectToSame
+    "#!/bin/zsh\nsort demo | print marker > demo"
+prop_checkRedirectToSameZshPrintFunction = verify checkRedirectToSame
+    "#!/bin/zsh\nprint() { cat \"$1\"; }; print demo > demo"
 checkRedirectToSame params s@(T_Pipeline _ _ list) =
     mapM_ (\l -> (mapM_ (\x -> doAnalysis (checkOccurrences x) l) (getAllRedirs list))) list
   where
@@ -999,7 +1003,9 @@ checkRedirectToSame params s@(T_Pipeline _ _ list) =
     isHarmlessCommand arg = fromMaybe False $ do
         cmd <- getClosestCommand (parentMap params) arg
         name <- getCommandBasename cmd
-        return $ name `elem` ["echo", "mapfile", "printf", "sponge"] || isZsh && name == "print"
+        return $ name `elem` ["echo", "mapfile", "printf", "sponge"]
+            || isZsh && name == "print" && not (isInput arg || isOutput arg)
+                && not (S.member name $ definedNames params)
     containsAssignment arg = fromMaybe False $ do
         cmd <- getClosestCommand (parentMap params) arg
         return $ isAssignment cmd
@@ -1024,9 +1030,9 @@ prop_checkShorthandIfZsh3 = verify checkShorthandIf "#!/bin/zsh\nfoo && { ((1));
 prop_checkShorthandIfZsh4 = verify checkShorthandIf "#!/bin/zsh\nfoo && { bar; ((0)); } || baz"
 prop_checkShorthandIfZsh5 = verify checkShorthandIf "#!/bin/bash\nfoo && { bar; ((1)); } || baz"
 prop_checkShorthandIfZsh6 = verifyNot checkShorthandIf "#!/bin/zsh\n[[ $x ]] && local dir=$x || foo"
-prop_checkShorthandIfZsh7 = verifyNot checkShorthandIf "#!/bin/zsh\n(( x )) && functions[y]=$z || unfunction y"
+prop_checkShorthandIfZsh7 = verify checkShorthandIf "#!/bin/zsh\n(( x )) && functions[y]=$z || unfunction y"
 prop_checkShorthandIfZsh8 = verifyNot checkShorthandIf "#!/bin/zsh\n(( x )) && { foo; builtin print y; } || bar"
-prop_checkShorthandIfZsh9 = verifyNot checkShorthandIf "#!/bin/zsh\n(( x )) && unsetopt prompt_cr || setopt prompt_cr"
+prop_checkShorthandIfZsh9 = verify checkShorthandIf "#!/bin/zsh\n(( x )) && unsetopt prompt_cr || setopt prompt_cr"
 prop_checkShorthandIfZsh10 = verifyNot checkShorthandIf "#!/bin/zsh\nfoo && return || bar"
 prop_checkShorthandIfZsh11 = verify checkShorthandIf "#!/bin/zsh\nfoo && x=$(bar) || baz"
 prop_checkShorthandIfZsh12 = verify checkShorthandIf "#!/bin/zsh\nfoo && alias x || baz"
@@ -1037,6 +1043,16 @@ prop_checkShorthandIfZshRedirect = verify checkShorthandIf
     "#!/bin/zsh\nfoo && { true > /missing/dir/log; } || baz"
 prop_checkShorthandIfZshShadow = verify checkShorthandIf
     "#!/bin/zsh\ntrue() { return 1; }; foo && { true; } || baz"
+prop_checkShorthandIfZshNumericOutput = verify checkShorthandIf
+    "#!/bin/zsh\nready && printf '%d\\n' \"$value\" || recover"
+prop_checkShorthandIfZshNumericPrint = verify checkShorthandIf
+    "#!/bin/zsh\nready && print -f '%d\\n' \"$value\" || recover"
+prop_checkShorthandIfZshReadonlyAssignment = verify checkShorthandIf
+    "#!/bin/zsh\nreadonly value=old; ready && value=new || recover"
+prop_checkShorthandIfZshInvalidLocal = verify checkShorthandIf
+    "#!/bin/zsh\nf() { ready && local -i value='(' || recover; }; f"
+prop_checkShorthandIfZshInvalidOption = verify checkShorthandIf
+    "#!/bin/zsh\nready && setopt \"$option\" || recover"
 checkShorthandIf params x@(T_OrIf _ (T_AndIf id _ b) (T_Pipeline _ _ t))
         | not (isOk t || inCondition) && not (isTestCommand b) && not (isZsh && alwaysSucceeds b) =
     info id 2015 "Note that A && B || C is not if-then-else. C may run when A is true."
@@ -1047,24 +1063,34 @@ checkShorthandIf params x@(T_OrIf _ (T_AndIf id _ b) (T_Pipeline _ _ t))
     isOk _ = False
     inCondition = isCondition $ getPath (parentMap params) x
     isZsh = shellType params == Zsh
-    -- zsh: assignments and declarations without command substitutions, blocks
-    -- that end in one, in true or in ((1)), and commands that can hardly fail
+    -- Keep the exemption for simple assignments and fixed, low-risk builtins.
+    -- Formatting, options, and integer or indexed assignments may fail.
     alwaysSucceeds t =
         case t of
             T_Pipeline _ [] [T_Redirecting _ [] cmd] -> alwaysSucceeds cmd
             T_BraceGroup _ list@(_:_) -> alwaysSucceeds $ last list
             T_AndIf {} -> False
             T_Arithmetic _ (TA_Sequence _ [TA_Expansion _ [T_Literal _ n]]) -> all isDigit n && any (/= '0') n
-            T_SimpleCommand _ assignments@(_:_) [] -> not $ any runsCommands assignments
+            T_SimpleCommand _ assignments@(_:_) [] -> all plainAssignment assignments
             T_SimpleCommand _ [] argv -> fromMaybe False $ do
                 cmd:args <- return $ dropWhile ((`elem` [Just "builtin", Just "noglob"]) . getUnquotedLiteral) argv
                 name <- getUnquotedLiteral cmd
                 return $ not (S.member name $ definedNames params) && case name of
                     "alias" -> not (null args) && all ((\s -> '=' `elem` drop 1 s) . getLiteralStringDef "_") args
-                    _ | name `elem` declarations -> not $ any runsCommands args
-                    _ -> name `elem` ["true", ":", "print", "echo", "printf", "setopt", "unsetopt", "return", "exit", "continue", "break"]
+                    "local" -> not (null args) && all plainAssignment args
+                    _ | name `elem` ["return", "exit"] -> null args
+                    _ | name `elem` ["print", "echo"] -> all simpleOutput args
+                    _ -> name `elem` ["true", ":"] && not (any runsCommands args)
             _ -> False
-    declarations = ["local", "typeset", "declare", "integer", "float", "readonly", "export"]
+    plainAssignment (T_Assignment id Assign name [] value) =
+        not (runsCommands value) && not (fromMaybe False $ do
+            analysis <- cfgAnalysis params
+            state <- CF.getIncomingState analysis id
+            return $ fromMaybe False (CF.variableMustBeDeclaredReadonly state name)
+                || fromMaybe False (CF.variableMayBeDeclaredInteger state name))
+        && name `notElem` zshIntegerParameters
+    plainAssignment _ = False
+    simpleOutput arg = maybe False (not . ("-" `isPrefixOf`)) $ getLiteralString arg
     runsCommands x = not . null . execWriter $ doAnalysis (\y -> when (isCommandExpansion y) $ tell [()]) x
     isCommandExpansion x =
         case x of
@@ -2670,33 +2696,41 @@ prop_checkTildeInQuotesZsh4 = verify checkTildeInQuotes "#!/bin/zsh\n[[ $x == '~
 prop_checkTildeInQuotesZsh5 = verify checkTildeInQuotes "#!/bin/zsh\nls '~/'*"
 prop_checkTildeInQuotesZsh6 = verifyNot checkTildeInQuotes "#!/bin/zsh\ncase $x in '~/'*) foo ;; esac"
 prop_checkTildeInQuotesZsh7 = verify checkTildeInQuotes "#!/bin/bash\nrc=\"~/.muttrc\"; cat ${~rc}"
-checkTildeInQuotes params word = check word
+prop_checkTildeInQuotesZshMixedUse = verify checkTildeInQuotes
+    "#!/bin/zsh\nrc='~/.config'; cat ${~rc}; cat \"$rc\""
+checkTildeInQuotes params = check
   where
-    verify id str@('~':'/':_) = unless (shellType params == Zsh && (isPrefixTest str || isExpandedLater)) $
+    verify word id str@('~':'/':_) = unless (shellType params == Zsh && (isPrefixTest word str || isExpandedLater word)) $
         warn id 2088 "Tilde does not expand in quotes. Use $HOME."
-    verify _ _ = return ()
+    verify _ _ _ = return ()
 
-    path = NE.toList $ getPath (parentMap params) word
+    path = NE.toList . getPath (parentMap params)
     -- zsh: [[ $x == '~/'* ]] looks for a tilde
-    isPrefixTest str = str == "~/" && length (getWordParts word) > 1 && any isPattern (zip path $ drop 1 path)
+    isPrefixTest word str = str == "~/" && length (getWordParts word) > 1 && any isPattern (zip ancestors $ drop 1 ancestors)
+      where ancestors = path word
     isPattern (child, parent) =
         case parent of
             TC_Binary _ DoubleBracket op _ rhs -> op `elem` ["=", "==", "!="] && getId rhs == getId child
             T_CaseExpression _ subject _ -> getId subject /= getId child
             _ -> False
-    -- zsh: x="~/file" and then ${~x}, which expands it
-    isExpandedLater =
-        case path of
-            _ : T_Assignment _ _ name _ _ : _ -> name `elem` tildeNames
-            _ -> False
-    tildeNames = execWriter $ doAnalysis (\t -> case t of
-        T_DollarBraced _ _ l | '~':rest <- concat (oversimplify l) -> tell [takeWhile isVariableChar $ dropWhile (== '~') rest]
-        _ -> return ()) $ rootNode params
+    -- A quoted path can be intended if all simple uses explicitly expand it.
+    isExpandedLater word = case path word of
+        _ : T_Assignment _ _ name _ _ : _ -> Map.lookup name tildeUses == Just True
+        _ -> False
+    tildeUses = Map.fromListWith (&&)
+        [ (name, expandsTilde)
+        | Reference (_, T_DollarBraced _ _ body, _) <- variableFlow params
+        , let text = concat $ oversimplify body
+              (expandsTilde, rest) = case stripPrefix "~" text of
+                  Just value -> (True, value)
+                  _ -> (False, text)
+              name = takeWhile isVariableChar rest
+        , isVariableName name ]
 
-    check (T_NormalWord _ (T_SingleQuoted id str:_)) =
-        verify id str
-    check (T_NormalWord _ (T_DoubleQuoted _ (T_Literal id str:_):_)) =
-        verify id str
+    check word@(T_NormalWord _ (T_SingleQuoted id str:_)) =
+        verify word id str
+    check word@(T_NormalWord _ (T_DoubleQuoted _ (T_Literal id str:_):_)) =
+        verify word id str
     check _ = return ()
 
 prop_checkLonelyDotDash1 = verify checkLonelyDotDash "./ file"
@@ -3549,7 +3583,7 @@ prop_checkUnused57 = verifyTree checkUnusedAssignments "#!/usr/bin/env bats\n@te
 prop_checkUnusedZshDeferredEval = verifyNotTree checkUnusedAssignments
     "#!/bin/zsh\npayload=test; eval \"print -- \\${(j(|))~payload}\""
 prop_checkUnusedZshLaterText = verifyNotTree checkUnusedAssignments
-    "#!/bin/zsh\ncmd=foo; cpp='prefix=( $cmd ${(kv)opts} )'; list=(a); x+=( '-f:filter:(($list))' ); print $x $cpp"
+    "#!/bin/zsh\ncmd=foo; cpp='prefix=( $cmd ${(kv)opts} )'; eval \"$cpp\""
 prop_checkUnusedZshLaterAwk = verifyTree checkUnusedAssignments
     "#!/bin/zsh\ni=1; awk '{ print $i }' file"
 prop_checkUnusedZshReadAnswer = verifyNotTree checkUnusedAssignments
@@ -3563,9 +3597,9 @@ prop_checkUnusedZshLoadingFunction = verifyNotTree checkUnusedAssignments
 prop_checkUnusedZshLoadingElsewhere = verifyTree checkUnusedAssignments
     "#!/bin/zsh\nmain() { local test_x=1; }; other() { . $1; }; main; other x"
 prop_checkUnusedZshLaterEscaped = verifyNotTree checkUnusedAssignments
-    "#!/bin/zsh\nlocal -a fts=(a); f \"(( \\${#fts} ))\""
+    "#!/bin/zsh\nlocal -a fts=(a); eval \"(( \\${#fts} ))\""
 prop_checkUnusedZshGuardInArray = verifyNotTree checkUnusedAssignments
-    "#!/bin/zsh\nlocal comma=1; rule=( // -'(( ! comma ))' ); print $rule"
+    "#!/bin/zsh\nlocal comma=1; rule=( // -'(( ! comma ))' ); _regex_arguments \"$rule[@]\""
 prop_checkUnusedZshOptionArray = verifyNotTree checkUnusedAssignments
     "#!/bin/zsh\nzformat -a list '-' a b; disp=(-ld list); _wanted x expl y compadd \"$disp[@]\" - a"
 prop_checkUnusedZshLabelElsewhere = verifyNotTree checkUnusedAssignments
@@ -3579,13 +3613,19 @@ prop_checkUnusedZshSpecNames = verifyNotTree checkUnusedAssignments
 prop_checkUnusedZshSpecWrapper = verifyNotTree checkUnusedAssignments
     "#!/bin/zsh\nlocal -a ipath=(a); _x_arguments \"-goto[x]:image name:_files -W ipath -g '*(#i)(${(j:|:)ext})'\""
 prop_checkUnusedZshSpecPrefix = verifyNotTree checkUnusedAssignments
-    "#!/bin/zsh\nlocal -a nat=(a); rule=( ':options:option:$ca -F line $=nat[1]' ); print $rule"
+    "#!/bin/zsh\nlocal -a nat=(a); rule=( ':options:option:$ca -F line $=nat[1]' ); _regex_arguments \"$rule[@]\""
 prop_checkUnusedZshEvaluated = verifyNotTree checkUnusedAssignments
     "#!/bin/zsh\nlocal -A texts=(a b); f \"${(e):-\\$texts$index}\""
 prop_checkUnusedZshLabelInSpec = verifyNotTree checkUnusedAssignments
     "#!/bin/zsh\nlocal expl; local -a labels=(a); _arguments '1:label: _wanted -x labels expl label compadd -a labels'"
-prop_checkUnusedZshIndexCopy = verifyNotTree checkUnusedAssignments
+prop_checkUnusedZshIndexCopy = verifyTree checkUnusedAssignments
     "#!/bin/zsh\nf() { local -i left=1; index=left; print $index; }; f"
+prop_checkUnusedZshStoredHelp = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nendpoint=demo; help_text='Override with $endpoint'; print -r -- \"$help_text\""
+prop_checkUnusedZshStoredGrepOptions = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nlabels=(a b); opts=(-a labels); grep \"$opts[@]\" file; compadd item"
+prop_checkUnusedZshOrdinaryHelperOptions = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nlabels=(a b); _log() { print -r -- \"$@\"; }; _log -a labels"
 prop_checkUnusedZshIndexName = verifyTree checkUnusedAssignments
     "#!/bin/zsh\nf() { local left=1; index=left; print $index; }; f"
 prop_checkUnusedZshDeferredText = verifyTree checkUnusedAssignments
@@ -3816,34 +3856,10 @@ zshDeferredReads params root directReads =
     codeAt t@T_SimpleCommand {} =
         let (actions, guards) = completionSpecs t
         in concatMap actionCode actions ++ guards ++ commandCode t
-    -- Guards of _regex_arguments may be in arrays, as in rule=( // -'(( nest ))' )
-    codeAt (T_NormalWord _ [T_Literal _ "-", T_SingleQuoted _ code])
-        | "((" `isPrefixOf` code = [code]
-    codeAt word = concatMap actionCode $ actionsIn word
-
-    -- Actions of specs that may be in arrays, like '-p[priority]:priority:_multi_parts . priorities'
-    actionsIn word@(T_NormalWord _ parts)
-        | usesCompletion && any isQuoted parts =
-            [action | ':':action <- tails $ getLiteralStringDef "\0" word, callsHelper action]
-    actionsIn _ = []
+    codeAt _ = []
 
     readsAt t@T_SimpleCommand {} =
         concatMap actionReads (fst $ completionSpecs t) ++ commandReads t ++ labelReads t ++ helperReads t
-    -- Text in quotes that's kept for later, as in cpp='prefix=( $cmd )' or
-    -- "\$name". What's printed right away is shown as it is, the specs of
-    -- completion functions are read above, and the $name in code for awk and
-    -- the like isn't the shell's.
-    readsAt t@(T_SingleQuoted _ s) = laterReads t s
-    readsAt t@(T_DollarSingleQuoted _ s) = laterReads t s
-    readsAt t@(T_DoubleQuoted _ parts)
-        | any hasDollar parts = laterReads t $ concatMap literalPart parts
-    readsAt word@T_NormalWord {} = concatMap actionReads $ actionsIn word
-    -- Options that are kept for compadd, as in disp=(-ld list)
-    readsAt (T_Array _ elements)
-        | usesCompletion =
-            [ name | (Just ('-':flags@(_:_)), Just name) <- zip literals (drop 1 literals)
-                   , all isAlpha flags, last flags `elem` "adkFW", isVariableName name ]
-        where literals = map getLiteralString elements
     readsAt (T_DollarBraced _ _ body) =
         let text = getGlobOrLiteralString body
             widthReads = case text of
@@ -3863,47 +3879,26 @@ zshDeferredReads params root directReads =
             maybe [] zshDeferredParameterNames (getLiteralString value)
         | S.member (scope assignment, name) integerNames =
             maybe [] arithmeticNames (getGlobOrLiteralString value)
-        -- index=left_index, where left_index is an integer
-        | Just other <- getLiteralString value, S.member (scope assignment, other) integerNames = [other]
     readsAt _ = []
 
-    isQuoted x = case x of
-        T_SingleQuoted {} -> True
-        T_DoubleQuoted {} -> True
-        _ -> False
     callsHelper action =
         case words action of
             command:_:_ -> command == "compadd" || "_" `isPrefixOf` command
             _ -> False
 
-    laterReads t s = if isPrinted t then [] else zshDeferredParameterNames s
-    isPrinted t = maybe False showsOrOther $
-        getClosestCommand (parentMap params) t >>= zshCommandWords >>= listToMaybe >>= getLiteralString
-    showsOrOther name =
-        name `elem` ["echo", "print", "printf", "_message", "_arguments", "_values", "_alternative", "_regex_arguments", "_regex_words",
-                     "sed", "grep", "egrep", "fgrep", "rg", "jq", "yq", "ruby", "node", "osascript"]
-            || "awk" `isSuffixOf` name || any (`isPrefixOf` name) ["perl", "python"]
-    hasDollar x = case x of
-        T_Literal _ s -> '$' `elem` s
-        _ -> False
-    literalPart x = case x of
-        T_Literal _ s -> s
-        _ -> " "
-    usesCompletion = any completes tokens
-    completes x = case x of
-        T_SimpleCommand {} -> maybe False (\name -> name == "compadd" || "_" `isPrefixOf` name) $ getCommandName x
-        _ -> False
-
     -- _wanted and the like may follow another command or an option that's in a
     -- variable, as in `_main_complete - '' _wanted tag expl descr`
     labelReads (T_SimpleCommand _ _ argv) =
-        case dropWhile (`notElem` map Just zshLabelHelpers) $ map getLiteralString argv of
-            _:args -> filter isVariableName . catMaybes $ case skipOptions args of
+        case map getLiteralString argv of
+            Just "_main_complete":args -> labels $ dropWhile (`notElem` map Just zshLabelHelpers) args
+            words -> labels $ dropWhile (`elem` map Just zshPrecommandModifiers) words
+      where
+        labels (Just helper:args) | helper `elem` zshLabelHelpers =
+            filter isVariableName . catMaybes $ case skipOptions args of
                 Nothing:rest -> take 2 rest
                 _:rest -> take 1 rest
                 [] -> []
-            [] -> []
-      where
+        labels _ = []
         skipOptions args = case args of
             Just "-C":_:rest -> skipOptions rest
             Just ('-':_):rest -> skipOptions rest
@@ -3912,7 +3907,7 @@ zshDeferredReads params root directReads =
 
     -- Completion functions pass these options on to compadd
     helperReads t@(T_SimpleCommand _ _ (_:args))
-        | Just ('_':_) <- getCommandName t =
+        | getCommandName t == Just "_sys_calls" =
             [ name | (Just flag, Just name) <- zip literals (drop 1 literals)
                    , flag `elem` ["-F", "-W", "-A", "-O", "-d", "-ld", "-a", "-k"], isVariableName name ]
         where literals = map getLiteralString args
@@ -3921,17 +3916,18 @@ zshDeferredReads params root directReads =
     commandReads node = fromMaybe [] $ do
         cmd:args <- zshCommandWords node
         name <- getLiteralString cmd
-        return $ completionNames name node args
+        return $ completionNames (optionWords node) name args
             ++ case name of
                 "sysread" -> maybe [] sysreadIndex (listToMaybe $ reverse args)
-                "VCS_INFO_set-patch-format" -> filter isVariableName $ mapMaybe getLiteralString args
+                "VCS_INFO_set-patch-format" -> filter isVariableName $ mapMaybe getLiteralString
+                    (take 4 args ++ take 1 (drop 5 args) ++ drop 6 args)
                 _ -> []
 
     commandCode node = fromMaybe [] $ do
         cmd:args <- zshCommandWords node
         name <- getLiteralString cmd
         return $ case name of
-            "eval" -> codeOperands args
+            "eval" -> maybe (codeOperands args) (:[]) $ storedCode node args
             "trap" -> codeOperands (take 1 args)
             "sched" -> codeOperands (drop 1 args)
             "zstyle" -> case args of
@@ -3947,6 +3943,27 @@ zshDeferredReads params root directReads =
         T_DollarBraced {} -> Just "\0"
         _ -> Nothing
 
+    -- A whole variable passed to eval can be a script template. Require one
+    -- literal assignment in the same scope, immediately before the call.
+    storedCode node [arg] = do
+        [T_DollarBraced _ _ body] <- return $ getWordParts arg
+        name <- getLiteralString body
+        [(assignment, value)] <- Map.lookup (scope node, name) templateAssignments
+        guard $ assignmentPrecedes assignment node
+        getLiteralString value
+    storedCode _ _ = Nothing
+    templateAssignments = Map.fromListWith (++)
+        [ ((scope assignment, name), [(assignment, value)])
+        | Assignment (_, assignment@(T_Assignment _ Assign _ [] value), name, _) <- variableFlow params ]
+    assignmentPrecedes assignment node =
+        let path = NE.toList $ getPath (parentMap params) node
+            assignmentParents = map getId . NE.toList $ getPath (parentMap params) assignment
+        in any (\prev -> getId prev `elem` assignmentParents && isLoneAssignment prev)
+            $ mapMaybe (\x -> Map.lookup (getId x) previousStatements) path
+    previousStatements = Map.fromList [(getId next, prev) | (prev, next) <- adjacentStatements root]
+    isLoneAssignment (T_Pipeline _ [] [T_Redirecting _ [] (T_SimpleCommand _ [_] [])]) = True
+    isLoneAssignment _ = False
+
     actionCode action
         | Just code <- bracedAction action = [code]
         | callsHelper action = [action]
@@ -3958,16 +3975,16 @@ zshDeferredReads params root directReads =
             [ name | callsHelper action, let rest = words action, (flag, name) <- zip rest (drop 1 rest)
                    , flag `elem` ["-F", "-W", "-A", "-O", "-d", "-ld", "-a", "-k"], isVariableName name ]
 
-    completionNames name cmd args
+    completionNames expandOptions name args
         | name == "_wanted" || name == "_requested" =
             case drop 3 (skipZshLabelOptions (getLiteralStringDef "") args) of
-                target:rest -> maybe [] (\c -> completionNames c cmd rest) (getLiteralString target)
+                target:rest -> maybe [] (\c -> completionNames expandOptions c rest) (getLiteralString target)
                 _ -> []
         | name == "_sequence", target:rest <- args =
-            maybe [] (\c -> completionNames c cmd rest) (getLiteralString target)
+            maybe [] (\c -> completionNames expandOptions c rest) (getLiteralString target)
         | otherwise =
             let literals = map getLiteralString args
-                withOptions = concatMap (optionWords cmd) args
+                withOptions = concatMap expandOptions args
             in filter isVariableName $ case name of
                 "compadd" -> zshCompaddNames False $ map (fromMaybe "") withOptions
                 "_files" -> optionOperand "-W" literals
@@ -3993,7 +4010,7 @@ zshDeferredReads params root directReads =
         case mapM (>>= mapM getLiteralString) (arrayValues cmd arg) of
             Just (words:rest) | all (== words) rest, not (null words) -> map Just words
             _ -> [getLiteralString arg]
-    arrayValues = zshSpecArrayValues params
+    arrayValues = zshSpecArrayValues params False
     scope = zshCodeScope params
 
     integerNames = S.fromList
@@ -4034,32 +4051,30 @@ zshDeferredReads params root directReads =
             let next = filter (`S.notMember` visited) $ Map.findWithDefault [] name tieGraph
             in walk (foldr S.insert visited next) (next ++ rest)
 
-    -- Reuse the parser for literal executable fragments. Do not read source
-    -- files from the host. Bound the cost of reparsing completion data.
-    codeReads code
-        | length (take 1025 code) > 1024 = []
-        | '`' `elem` code || length (filter (== '(') code) > 24
-            || length (filter ("$(" `isPrefixOf`) $ tails code) > 4 = []
-        | otherwise = fromMaybe [] $ do
-            let parsed = pScript ("#!/bin/zsh\n" ++ map replaceUnknown code ++ "\n")
-            guard $ all ((/= ErrorC) . cSeverity . pcComment) (prComments parsed)
-            script <- prRoot parsed
-            let parents = getParentTree script
-                readsFrom node =
-                    [name | (_, _, name) <- getReferencedVariables parents node]
-                    ++ (case node of
-                        T_DollarBraced _ _ body -> zshDeferredParameterNames ("${" ++ concat (oversimplify body) ++ "}")
-                        _ -> [])
-                    ++ fromMaybe [] (do
-                        cmd:args <- zshCommandWords node
-                        command <- getLiteralString cmd
-                        return $ completionNames command node args ++
-                            [name | command `elem` (["_describe", "_arguments", "_values", "_alternative"] ++ zshLabelHelpers),
-                                    name <- zshCompletionArrayNames node])
-            return $ execWriter $ doAnalysis (tell . readsFrom) script
-      where
-        replaceUnknown '\0' = '\x1f'
-        replaceUnknown c = c
+    codeReads code = fromMaybe [] $ do
+        script <- parseZshFragment code
+        let parents = getParentTree script
+            readsFrom node =
+                [name | (_, _, name) <- getReferencedVariables parents node]
+                ++ (case node of
+                    T_DollarBraced _ _ body -> zshDeferredParameterNames ("${" ++ concat (oversimplify body) ++ "}")
+                    _ -> [])
+                ++ fromMaybe [] (do
+                    cmd:args <- zshCommandWords node
+                    command <- getLiteralString cmd
+                    -- These tokens belong to a different parse. The outer
+                    -- script's token IDs and array scopes don't apply.
+                    return $ completionNames ((:[]) . getLiteralString) command args ++
+                        [name | command `elem` (["_describe", "_arguments", "_values", "_alternative"] ++ zshLabelHelpers),
+                                name <- zshCompletionArrayNames node])
+        return $ execWriter $ doAnalysis (tell . readsFrom) script
+
+-- Scoped statement pairs let these proofs use an immediate sibling without
+-- scanning a large statement list once per invocation or reference.
+adjacentStatements :: Token -> [(Token, Token)]
+adjacentStatements root = execWriter $ doAnalysis (tell . pairs) root
+  where
+    pairs = concatMap (\statements -> zip statements (drop 1 statements)) . getCommandSequences
 
 zshCommandWords t = do
     argv <- getCommandArgv t
@@ -4069,7 +4084,7 @@ zshCommandWords t = do
 -- receive an inline spec or a same-scope array of specs.
 zshCompletionSpecs params = specsAt
   where
-    arrayValues = zshSpecArrayValues params
+    arrayValues = zshSpecArrayValues params True
     specsAt node = fromMaybe ([], []) $ do
         cmd:args <- zshCommandWords node
         command <- getLiteralString cmd
@@ -4124,7 +4139,7 @@ zshCompletionSpecs params = specsAt
 
 -- Follow whole-array expansions in the scope where the array is declared.
 -- Keep unknown writes so option processing can reject an ambiguous array.
-zshSpecArrayValues params = values
+zshSpecArrayValues params allowFilter = values
   where
     assignments = Map.fromListWith (++)
         [ ((zshCodeScope params token, name), [arrayElements token])
@@ -4134,8 +4149,11 @@ zshSpecArrayValues params = values
     values command arg = fromMaybe [] $ do
         [T_DollarBraced _ _ body] <- return $ getWordParts arg
         text <- getGlobOrLiteralString body
-        let (name, suffix) = span isVariableChar text
-        guard $ isVariableName name && suffix `elem` ["", "[@]"]
+        let (filtering, parameter) = case stripPrefix "(M)" text of
+                Just rest | allowFilter -> (True, rest)
+                _ -> (False, text)
+            (name, suffix) = span isVariableChar parameter
+        guard $ isVariableName name && (suffix `elem` ["", "[@]"] || filtering && ":#" `isPrefixOf` suffix)
         Map.lookup (zshCodeScope params command, name) assignments
 
 zshCodeScope params = fmap getId . find isScope . NE.toList . getPath (parentMap params)
@@ -4303,8 +4321,14 @@ prop_checkUnassignedReferences60 = verifyNotTree checkUnassignedReferences "comp
 prop_checkUnassignedReferencesZshEval1 = verifyNotTree checkUnassignedReferences "#!/bin/zsh\neval \"tab_title=$1\"; print $tab_title"
 prop_checkUnassignedReferencesZshEval2 = verifyNotTree checkUnassignedReferences "#!/bin/zsh\neval \"local foo=\\\"$1\\\"\"; print $foo"
 prop_checkUnassignedReferencesZshEval3 = verifyTree checkUnassignedReferences "#!/bin/zsh\neval \"other=$1\"; print $foo"
+prop_checkUnassignedReferencesZshEvalOperand = verifyCodesTree checkUnassignedReferences [2154]
+    "#!/bin/zsh\neval 'printf \"%s\\n\" endpoint=demo'; print \"$endpoint\""
+prop_checkUnassignedReferencesZshEvalQuotedCode = verifyCodesTree checkUnassignedReferences [2154]
+    "#!/bin/zsh\neval 'print \" endpoint=demo \"'; print \"$endpoint\""
 prop_checkUnassignedReferencesZshEval4 = verifyTree checkUnassignedReferences "#!/bin/bash\neval \"tab_title=$1\"; echo $tab_title"
 prop_checkUnassignedReferencesZshStyle1 = verifyNotTree checkUnassignedReferences "#!/bin/zsh\n-ftb-zstyle -s trigger trigger_key || return; print $trigger_key"
+prop_checkUnassignedReferencesZshStyleLiteral = verifyCodesTree checkUnassignedReferences [2154]
+    "#!/bin/zsh\n-ftb-zstyle -s trigger value; print \"$trigger\""
 prop_checkUnassignedReferencesZshStyle2 = verifyTree checkUnassignedReferences "#!/bin/zsh\n-ftb-style -s trigger trigger_key || return; print $trigger_key"
 prop_checkUnassignedReferencesZshPrefix1 = verifyNotTree checkUnassignedReferences "#!/bin/zsh\nlist=(a b) _describe x list"
 prop_checkUnassignedReferencesZshPrefix2 = verifyTree checkUnassignedReferences "#!/bin/zsh\nlist=(a b) print $list"
@@ -4337,16 +4361,20 @@ checkUnassignedReferences' includeGlobals params t = warnings
     setIn x =
         case x of
             T_SimpleCommand _ _ (_:args) -> case fromMaybe "" $ getCommandName x of
-                "eval" -> concatMap (namesSetBy . getLiteralStringDef "\1") args
-                name | "zstyle" `isSuffixOf` name && name /= "zstyle" -> filter isVariableName $ mapMaybe getLiteralString args
+                "eval" -> namesSetBy $ unwords $ map (getLiteralStringDef "\0") args
+                "-ftb-zstyle" -> case map getLiteralString args of
+                    [Just flag, _, Just name] | flag `elem` ["-s", "-a"], isVariableName name -> [name]
+                    _ -> []
                 _ -> []
             _ -> []
-    namesSetBy code =
-        [name | word <- wordsBy (`elem` " \t\n;&|(){}") code, let (name, rest) = span isVariableChar word,
-            isVariableName name, any (`isPrefixOf` rest) ["=", "+="]]
-    wordsBy p s = case break p $ dropWhile p s of
-        ("", _) -> []
-        (word, rest) -> word : wordsBy p rest
+    namesSetBy text = fromMaybe [] $ do
+        script <- parseZshFragment text
+        return [name
+               | statements <- getCommandSequences script
+               , T_Pipeline _ [] [T_Redirecting _ [] cmd@(T_SimpleCommand _ _ argv)] <- statements
+               , null argv || getCommandName cmd `elem` map Just ["local", "typeset", "integer", "float", "export", "readonly"]
+               , (_, _, name, source) <- getZshModifiedVariables cmd
+               , isVariableName name, isTrueAssignmentSource source ]
     writtenVars = [(x, length x) | x <- Map.keys writeMap, isVariableName x]
     -- In zsh, a misspelled name can also be meant for one of zsh's own
     zshNames =
@@ -4951,8 +4979,16 @@ prop_checkUnpassedInFunctionsZshAnonymous = verifyNotTree checkUnpassedInFunctio
     "#!/bin/zsh\nf() { () { print x; } \"$@\"; }\ng() { f; }\ng"
 prop_checkUnpassedInFunctionsZshEmptyTest = verifyNotTree checkUnpassedInFunctions
     "#!/bin/zsh\nf() { if [[ -z $1 ]]; then print default; else print $1; fi; }\nf"
-prop_checkUnpassedInFunctionsZshDefault = verifyNotTree checkUnpassedInFunctions
-    "#!/bin/zsh\nf() { g $1; [[ ${1:-x} == x ]]; }\nf"
+prop_checkUnpassedInFunctionsZshDefault = verifyCodesTree checkUnpassedInFunctions [2119, 2120]
+    "#!/bin/zsh\nf() { cp -- \"$1\" backup; [[ ${1:-x} == x ]]; }\nf"
+prop_checkUnpassedInFunctionsZshWrongBranch = verifyCodesTree checkUnpassedInFunctions [2119, 2120]
+    "#!/bin/zsh\nf() { if [[ -z $1 ]]; then cp -- \"$1\" backup; fi; }\nf"
+prop_checkUnpassedInFunctionsZshDefaultTooLate = verifyCodesTree checkUnpassedInFunctions [2119, 2120]
+    "#!/bin/zsh\nf() { local path=$1; cat -- \"$path\"; path=${path:-default}; }\nf"
+prop_checkUnpassedInFunctionsZshAlternativeIsNotDefault = verifyCodesTree checkUnpassedInFunctions [2119, 2120]
+    "#!/bin/zsh\nf() { local patharg=$1; patharg=${patharg:+default}; cat -- \"$patharg\"; }\nf"
+prop_checkUnpassedInFunctionsZshDefaultNounset = verifyCodesTree checkUnpassedInFunctions [2119, 2120]
+    "#!/bin/zsh\nset -u; f() { local patharg=$1; patharg=${patharg:-default}; cat -- \"$patharg\"; }\nf"
 prop_checkUnpassedInFunctionsZshLocalDefault = verifyNotTree checkUnpassedInFunctions
     "#!/bin/zsh\nf() { local mode=$1; mode=${mode:-x}; print $mode; }\nf"
 prop_checkUnpassedInFunctionsZshService = verifyCodesTree checkUnpassedInFunctions [2119, 2120]
@@ -4984,7 +5020,7 @@ checkUnpassedInFunctions params root =
             Reference (_, t, str) -> isPositional str && t `isDirectChildOf` function
                 && not (hasDefaultValue t || zsh && (optionalArgumentUse function t str
                     || optionalForwarding function t str || optionalTest t str || testOnlyLocal flow t str
-                    || optionalList function t str || isTestedElsewhere function flow str || isCount t str || hasLocalDefault flow t str))
+                    || optionalList function t str || isCount t str || hasLocalDefault t str))
             _ -> False
 
     zsh = shellType params == Zsh
@@ -5041,24 +5077,28 @@ checkUnpassedInFunctions params root =
             T_Arithmetic {} -> True
             _ -> False
 
-    -- [[ -z $1 ]], ${1:-x} and ${1:+x} show that $1 may be missing
-    isTestedElsewhere function flow ref = all isDigit ref && not (unsetsZshUnset params)
-        && or [ isEmptinessTest x || isDefaulted x | Reference (_, x, name) <- flow, name == ref, x `isDirectChildOf` function ]
+    -- Accept a copy immediately defaulted by a second assignment in the
+    -- same statement list. An unrelated or later default is insufficient.
+    hasLocalDefault t ref = fromMaybe False $ do
+        guard $ all isDigit ref && not (unsetsZshUnset params)
+        assignment@(T_Assignment _ Assign name [] value) <- find isCopy $ NE.drop 1 $ getPath tree t
+        guard $ soleExpansion t value
+        T_Redirecting _ [] (T_SimpleCommand _ [] [cmd, copy]) <- getClosestCommand tree assignment
+        guard $ getLiteralString cmd == Just "local" && getId copy == getId assignment
+        let path = NE.toList $ getPath tree assignment
+        return $ any (defaults name) $ mapMaybe (\x -> Map.lookup (getId x) followingStatements) path
       where
-        isEmptinessTest x = case drop 1 . dropWhile isInWord . NE.toList $ getPath tree x of
-            TC_Unary _ _ op _ : _ -> op `elem` ["-z", "-n"]
-            _ -> False
-        isInWord x = case x of
-            T_DollarBraced {} -> True
-            T_DoubleQuoted {} -> True
-            _ -> False
-        isDefaulted = hasDefaultValue
+        isCopy T_Assignment {} = True
+        isCopy _ = False
+        defaults name (T_Pipeline _ [] [T_Redirecting _ [] (T_SimpleCommand _ [T_Assignment _ Assign destination [] rhs] [])]) =
+            destination == name && case getWordParts rhs of
+                [T_DollarBraced _ _ word] ->
+                    let text = concat $ oversimplify word
+                    in getBracedReference text == name && any (`isPrefixOf` getBracedModifier text) ["-", ":-"]
+                _ -> False
+        defaults _ _ = False
 
-    -- local mode=$1; ..; mode=${mode:-default}
-    hasLocalDefault flow t ref = all isDigit ref && or
-        [ hasDefaultValue x
-        | T_Assignment _ Assign name [] value <- NE.toList (getPath tree t), soleExpansion t value
-        , Reference (_, x, name') <- flow, name' == name ]
+    followingStatements = Map.fromList [(getId prev, next) | (prev, next) <- adjacentStatements root]
 
     functionName (T_Function _ _ _ name _) = name
     functionName _ = ""
@@ -5103,9 +5143,13 @@ checkUnpassedInFunctions params root =
         tree = parentMap params
         path = takeWhile ((/= getId function) . getId) $ NE.toList $ getPath tree t
         parents = zip path (drop 1 path)
-        guarded (child, T_AndIf _ condition yes) = covers child condition [yes]
-        guarded (child, T_IfExpression _ branches _) =
-            or [covers child condition yes | ([condition], yes) <- branches]
+        guarded (child, T_AndIf _ condition yes) =
+            covers child condition [yes] || checksNonempty child "-n" condition [yes]
+        guarded (child, T_IfExpression _ branches no) =
+            or [covers child condition yes || checksNonempty child "-n" condition yes | ([condition], yes) <- branches]
+            || case branches of
+                [([condition], _)] -> checksNonempty child "-z" condition no
+                _ -> False
         guarded (child, T_WhileExpression _ [condition] body) = zsh && covers child condition body
         guarded _ = False
 
@@ -5118,6 +5162,24 @@ checkUnpassedInFunctions params root =
                         index > 0 && index <= needed && ref == show index && getId first == getId child
                             && fmap getId (getClosestCommand tree t) == Just (getId cmd)
                     _ -> False
+
+        -- A bare positional parameter tested for nonemptiness has a value
+        -- in the matching branch, until another command can change it.
+        checksNonempty child expected condition statements =
+            not (unsetsZshUnset params) && all isDigit ref && case statements of
+                first@(T_Pipeline _ [] [cmd@(T_Redirecting _ [] _)]):_ ->
+                    getId first == getId child
+                        && fmap getId (getClosestCommand tree t) == Just (getId cmd)
+                        && isEmptyTest condition
+                _ -> False
+          where
+            isEmptyTest (T_Pipeline _ [] [command]) = isEmptyTest command
+            isEmptyTest (T_Redirecting _ [] command) = isEmptyTest command
+            isEmptyTest (T_Condition _ _ _ (TC_Unary _ _ op word)) =
+                op == expected && case getWordParts word of
+                    [T_DollarBraced _ _ body] -> getLiteralString body == Just ref
+                    _ -> False
+            isEmptyTest _ = False
 
         minimumArgs (T_Pipeline _ [] [command]) = minimumArgs command
         minimumArgs (T_Redirecting _ [] command) = minimumArgs command
@@ -6384,6 +6446,10 @@ prop_checkUseBeforeDefinition12 = verifyNotTree checkUseBeforeDefinition "setup(
 prop_checkUseBeforeDefinition13 = verifyNotTree checkUseBeforeDefinition "#!/usr/bin/env bats\nsetup() { f() { true; }; }\n@test \"a\" {\n  f\n}\n@test \"b\" {\n  f() { true; }\n}"
 prop_checkUseBeforeDefinitionZsh1 = verifyNotTree checkUseBeforeDefinition "#!/bin/zsh\nautoload -Uz compinit; compinit; compinit() { true; }"
 prop_checkUseBeforeDefinitionZsh2 = verifyTree checkUseBeforeDefinition "#!/bin/zsh\nautoload -Uz other; compinit; compinit() { true; }"
+prop_checkUseBeforeDefinitionZshLateAutoload = verifyCodesTree checkUseBeforeDefinition [2218]
+    "#!/bin/zsh\nload_config; autoload -Uz load_config; load_config() { :; }"
+prop_checkUseBeforeDefinitionZshConditionalAutoload = verifyCodesTree checkUseBeforeDefinition [2218]
+    "#!/bin/zsh\n[[ -n $USE_AUTOLOAD ]] && autoload -Uz load_config\nload_config\nload_config() { :; }"
 checkUseBeforeDefinition :: Parameters -> Token -> [TokenComment]
 checkUseBeforeDefinition params t = fromMaybe [] $ do
     cfga <- cfgAnalysis params
@@ -6397,9 +6463,23 @@ checkUseBeforeDefinition params t = fromMaybe [] $ do
             T_Function id _ _ name _ -> modify (Map.insertWith (++) name [(id, isInBatsTest t)])
             _ -> return ()
 
-    autoloaded = execWriter $ doAnalysis (\x -> case x of
-        T_SimpleCommand _ _ (_:args) | getCommandName x == Just "autoload" -> tell $ mapMaybe getLiteralString args
-        _ -> return ()) t
+    autoloadedBefore name call =
+        any (registers name) $ mapMaybe (\x -> Map.lookup (getId x) previousStatements)
+            $ NE.toList $ getPath (parentMap params) call
+      where
+        registers name (T_Pipeline _ [] [T_Redirecting _ [] cmd@T_SimpleCommand {}]) =
+            not (S.member "autoload" $ definedNames params) && case zshCommandWords cmd of
+                Just (headWord:args) | getUnquotedLiteral headWord == Just "autoload" ->
+                    let (flags, operands) = span isFlag args
+                    in all autoloadFlag flags && Just name `elem` map getLiteralString operands
+                _ -> False
+        registers _ _ = False
+        autoloadFlag arg = case getLiteralString arg of
+            Just "--" -> True
+            Just ('-':flags@(_:_)) -> all (`elem` "Uzk") flags
+            _ -> False
+
+    previousStatements = Map.fromList [(getId next, prev) | (prev, next) <- adjacentStatements t]
 
     isInBatsTest t = any isBatsTest $ getPath (parentMap params) t
     isBatsTest t = case t of T_BatsTest {} -> True; _ -> False
@@ -6421,7 +6501,7 @@ checkUseBeforeDefinition params t = fromMaybe [] $ do
                 -- Was one already defined, so it's actually a re-definition?
                 guard . not $ any (\c -> CF.doesPostDominate cfga id c) invocations
                 -- zsh: autoload defines it, and it may be replaced later
-                guard . not $ shellType params == Zsh && name `elem` autoloaded
+                guard . not $ shellType params == Zsh && autoloadedBefore name t
                 return $ err id 2218 "This function is only defined later. Move the definition up."
             _ -> return ()
 

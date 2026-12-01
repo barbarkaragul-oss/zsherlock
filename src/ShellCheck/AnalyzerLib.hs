@@ -180,6 +180,21 @@ pScript s =
     }
   in runIdentity $ parseScript (mockedSystemInterface []) pSpec
 
+-- Parse short literal code fragments without filesystem inputs. The limits
+-- keep a secondary parse from treating large strings as whole scripts.
+parseZshFragment :: String -> Maybe Token
+parseZshFragment code
+    | length (take 1025 code) > 1024 = Nothing
+    | '`' `elem` code || length (filter (== '(') code) > 24
+        || length (filter ("$(" `isPrefixOf`) $ tails code) > 4 = Nothing
+    | otherwise = do
+        let parsed = pScript ("#!/bin/zsh\n" ++ map replaceUnknown code ++ "\n")
+        guard $ all ((/= ErrorC) . cSeverity . pcComment) (prComments parsed)
+        prRoot parsed
+  where
+    replaceUnknown '\0' = '\x1f'
+    replaceUnknown c = c
+
 -- For testing. If parsed, returns whether there are any comments
 producesComments :: Checker -> String -> Maybe Bool
 producesComments c s = fmap (not . null) $ runAndGetCodes c s
