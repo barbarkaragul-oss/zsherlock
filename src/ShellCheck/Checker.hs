@@ -497,6 +497,11 @@ prop_zshIntendedBraces3 = null $ check "#!/bin/zsh\ngh api repos/{owner}/{repo}/
 prop_zshIntendedBraces4 = null $ check "#!/bin/zsh\n[[ $1 = (#s){dbg}* || $1 == *{ || $1 == (a|b)}* || $1 == [{]* ]]\ncase $1 in ({) true;; (*}*) true;; esac"
 prop_zshIntendedBraces5 = null $ check "#!/bin/zsh\nsetopt brace_ccl\nfoo {a-z} {abc} x.{txt}"
 prop_zshIntendedBraces6 = null $ check "#!/bin/zsh\ncompadd -M m:{a-z}={A-Z} -- foo"
+prop_zshBracesCclArray = null $ check "#!/bin/zsh\nf() { setopt localoptions braceccl; foo {a-z} _; bar {abc}; }; f"
+prop_zshBracesCclEmulate = null $ check "#!/bin/zsh\nemulate -L zsh -o brace_ccl; foo {a-z}"
+prop_zshBracesCclWordOnly = 1083 `elem` check "#!/bin/zsh\nsetopt brace_ccl\nfoo {$1}"
+prop_zshBracesCclDisabled = 1083 `elem` check "#!/bin/zsh\nset +o brace_ccl\nfoo {a-z}"
+prop_zshBracesCclNotCommand = 1083 `elem` check "#!/bin/zsh\nprint setopt braceccl\nfoo {a-z}"
 prop_zshLoneBraces1 = check "#!/bin/zsh\nfoo '(-a)'{-a, --all}'[x]'" == [1083, 1083]
 prop_zshLoneBraces2 = check "#!/bin/zsh\nfoo $1}/x" == [1083]
 prop_zshLoneBraces3 = check "#!/bin/zsh\n[[ $1 == $2}* ]]" == [1083]

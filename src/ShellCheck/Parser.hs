@@ -777,6 +777,8 @@ prop_aZsh8 =
         _ -> False
 prop_aZsh5 = not $ isOk readScript "#!/bin/bash\nfoo=$((? == 0))"
 prop_aZsh6 = isWarning readScript "#!/bin/bash\nif (( a[b:c] >= 1 )); then foo; fi"
+prop_aZshIndexedBadKey = not $ isOk readScript "#!/bin/zsh\ntypeset -a a; (( a[1:] ))"
+prop_aZshAssociativeKey = isOk readScript "#!/bin/zsh\ntypeset -A a; (( a[1:] ))"
 readArithmeticContents :: Monad m => SCParser m Token
 readArithmeticContents =
     readSequence
@@ -4925,7 +4927,6 @@ notesForContext list = zipWith ($) [first, second] [(pos, str) | ContextName pos
 intendedZshBraces :: Map.Map Id (SourcePos, SourcePos) -> [ParseNote] -> Token -> Set.Set SourcePos
 intendedZshBraces positions notes script
     | Set.null reported = Set.empty
-    | hasBraceCcl = Set.fromList pairs
     | otherwise = Set.fromList pairs `Set.difference` Set.fromList suspects
   where
     reported = Set.fromList [start | ParseNote start _ _ 1083 _ <- notes]
@@ -4956,7 +4957,8 @@ intendedZshBraces positions notes script
 
     suspectsIn t = case t of
         T_NormalWord _ parts | Just found <- pairsOf parts ->
-            concat [positionsOf [open, close] | pair@(_, open, _, close) <- found, isSuspicious parts pair]
+            concat [positionsOf [open, close] | pair@(_, open, content, close) <- found,
+                isSuspicious parts pair, not (hasBraceCcl && isCclContent content)]
         T_SimpleCommand _ _ words -> amongExpansions words
         T_Array _ words -> amongExpansions words
         T_ForIn _ _ words _ -> amongExpansions words
@@ -4967,20 +4969,23 @@ intendedZshBraces positions notes script
         then []
         else concat [positionsOf [open, close] |
             T_NormalWord _ parts <- words, Just found <- [pairsOf parts],
-            (before, open, _, close) <- found, not $ isRevisionOrEscape before]
+            (before, open, content, close) <- found, not (isRevisionOrEscape before),
+            not (hasBraceCcl && isCclContent content)]
 
-    -- The pairs of braces in a word: what's before it, the {, what's inside, the }.
-    -- Nothing if there's a brace that's not in a pair.
+    -- Classification needs at most the first three interior tokens. Store a
+    -- pointer to that suffix when opening a pair instead of copying the
+    -- entire interior on each close, which is quadratic for nested braces.
     pairsOf parts = go [] [] [] parts
       where
         go found stack _ [] = if null stack then Just found else Nothing
         go found stack before (x:rest)
-            | isBrace '{' x = go found ((before, x):stack) (x:before) rest
+            | isBrace '{' x = go found ((before, x, rest):stack) [x] rest
             | isBrace '}' x = case stack of
-                (start, open):outer ->
-                    go ((start, open, reverse $ takeWhile (\t -> getId t /= getId open) before, x):found) outer (x:before) rest
+                (start, open, content):outer ->
+                    let sample = takeWhile ((/= getId x) . getId) $ take 3 content
+                    in go ((start, open, sample, x):found) outer [x] rest
                 [] -> Nothing
-            | otherwise = go found stack (x:before) rest
+            | otherwise = go found stack [x] rest
 
     -- What's before is in reverse order
     isRevisionOrEscape before = case before of
@@ -5018,12 +5023,18 @@ intendedZshBraces positions notes script
 
     -- With BRACE_CCL, {abc} expands to a b c
     hasBraceCcl = any setsBraceCcl tokens
-    setsBraceCcl t = case t of
-        T_SimpleCommand _ _ words ->
-            let names = mapMaybe getLiteralString words
-            in any (`elem` ["setopt", "set", "emulate"]) names
-                && "braceccl" `elem` map (map toLower . filter (/= '_')) names
-        _ -> False
+    setsBraceCcl (T_SimpleCommand _ _ argv) =
+        case dropWhile (== "builtin") $ map (getLiteralStringDef "") argv of
+            "setopt" : names -> "braceccl" `elem` map norm names
+            "set" : flags -> afterO flags
+            "emulate" : flags -> afterO flags
+            _ -> False
+      where
+        norm = map toLower . filter (/= '_')
+        afterO flags = or [norm name == "braceccl" | (flag, name) <- zip flags (drop 1 flags), "-" `isPrefixOf` flag, "o" `isSuffixOf` flag]
+    setsBraceCcl _ = False
+    isCclContent [T_Literal _ s] = not (null s) && (all isAlphaNum s || isRange s)
+    isCclContent _ = False
 
 -- Go over all T_UnparsedIndex and reparse them as either arithmetic or text
 -- depending on declare -A statements.
@@ -5067,7 +5078,13 @@ reparseIndicesWith extraAssociative root = process root
 
     -- Names that this script sets as a whole. Only these are certain to be
     -- something else than an associative array that's made elsewhere.
-    ownNames = Set.fromList [name | T_Assignment _ _ name [] _ <- tokens]
+    ownNames = Set.fromList $
+        [name | T_Assignment _ _ name [] _ <- tokens] ++ concatMap declaredIndexed tokens
+    declaredIndexed cmd@T_SimpleCommand {}
+        | getCommandName cmd `elem` [Just "typeset", Just "local", Just "declare"]
+        , flags <- getAllFlags cmd, any ((== "a") . snd) flags =
+            [name | (arg, "") <- flags, Just name <- [getLiteralString arg], isVariableName name]
+    declaredIndexed _ = []
     tokens = Ms.execState (analyze (\t -> Ms.modify (t:)) blank return root) []
 
     parsed name pos src = do
@@ -5075,13 +5092,17 @@ reparseIndicesWith extraAssociative root = process root
         -- zsh: subscripts starting with ( have flags, as in a[(i)foo]
         case () of
             _ | isAssociative name || (zsh && "(" `isPrefixOf` src) -> key
+            -- Once the script identifies an indexed array, a bad arithmetic
+            -- subscript is an error, rather than a string-key fallback.
+            _ | zsh && name `Set.member` ownNames -> subParse pos (arithmetic <* eof) src
             -- zsh: OPTS[-q,--quiet] doesn't decrement quiet
-            _ | zsh && hasLongOption src && not (name `Set.member` ownNames) -> key
+            _ | zsh && hasLongOption src -> strictKey
             -- zsh: what isn't arithmetic is the key of an associative array
-            _ | zsh -> forgetOnFailure (subParse pos (arithmetic <* eof) src) <|> key
+            _ | zsh -> forgetOnFailure (subParse pos (arithmetic <* eof) src) <|> strictKey
             _ -> subParse pos arithmetic src
       where
         key = subParse pos (called "associative array index" $ readIndexSpan) src
+        strictKey = subParse pos (called "associative array index" $ readIndexSpan <* eof) src
         arithmetic = called "arithmetic array index expression" $ optional space >> readArithmeticContents
         hasLongOption s = or ["--" `isPrefixOf` x && any isAlpha (take 1 $ drop 2 x) | x <- tails s]
 

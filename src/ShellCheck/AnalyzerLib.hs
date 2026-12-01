@@ -112,6 +112,11 @@ data Parameters = Parameters {
     -- Whether this is zsh with MULTIOS on, so that `cmd > file | cmd2`
     -- writes to both.
     hasZshMultios :: Bool,
+    -- Whether a visible zsh option change enables GLOB_ASSIGN or disables EQUALS.
+    setsZshGlobAssign :: Bool,
+    unsetsZshEquals :: Bool,
+    -- Whether a zsh script makes unset parameters an error
+    unsetsZshUnset :: Bool,
     -- A linear (bad) analysis of data flow
     variableFlow       :: [StackData],
     -- The names that this script sets or declares as a whole, rather than
@@ -279,6 +284,9 @@ makeParameters spec = params
             shellType params == Zsh && (not (hasShebang root) || zshSets "extendedglob"),
         hasZshMultios =
             shellType params == Zsh && not (containsZshMultiosOff root),
+        setsZshGlobAssign = shellType params == Zsh && zshSets "globassign",
+        unsetsZshEquals = shellType params == Zsh && ZshUnsetOption "equals" `elem` zshChanges,
+        unsetsZshUnset = shellType params == Zsh && ZshUnsetOption "unset" `elem` zshChanges,
         shellTypeSpecified = isJust (asShellType spec) || isJust (asFallbackShell spec),
         idMap = getTokenMap root,
         parentMap = getParentTree root,
@@ -529,6 +537,7 @@ zshOptionFlags on args =
   where
     letterChange on 'a' = [zshChange on "allexport"]
     letterChange on 'e' = [zshChange on "errexit"]
+    letterChange on 'u' = [zshChange (not on) "unset"]
     letterChange on 'y' = [zshChange on "shwordsplit"]
     letterChange on c | c `elem` "fF" = [ZshGlobFlag c on]
     letterChange _ _ = []
@@ -544,7 +553,7 @@ zshOptionChange on rawName =
         _ -> Just $ zshChange on name
   where
     knownOptions = ["shwordsplit", "globsubst", "ksharrays", "multios", "extendedglob", "localoptions",
-                    "allexport", "errexit", "glob", "pipefail", "shoptionletters"]
+                    "allexport", "errexit", "glob", "pipefail", "shoptionletters", "globassign", "equals", "unset"]
 
 zshChange on name = if on then ZshSetOption name else ZshUnsetOption name
 

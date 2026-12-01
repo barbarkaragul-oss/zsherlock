@@ -490,6 +490,8 @@ prop_checkTrapQuotesZsh1 = verifyNot checkTrapQuotes "#!/bin/zsh\nf() { local tm
 prop_checkTrapQuotesZsh2 = verify checkTrapQuotes "#!/bin/zsh\ntrap \"rm $tmp\" EXIT"
 prop_checkTrapQuotesZsh3 = verify checkTrapQuotes "#!/bin/zsh\nf() { local tmp=$1; trap \"rm $tmp\" INT; }"
 prop_checkTrapQuotesZsh4 = verify checkTrapQuotes "#!/bin/bash\nf() { local tmp=$1; trap \"rm $tmp\" EXIT; }"
+prop_checkTrapQuotesZshMixed = verifyNot checkTrapQuotes
+    "#!/bin/zsh\nf() { local tmp=$1; trap \"rm $tmp\" EXIT INT; }"
 prop_checkTrapQuotes20 = verifyNot checkTrapQuotes "f() { declare -gr num; }; f; trap \"echo $num\" ERR"
 checkTrapQuotes = CommandCheck (Exactly "trap") check where
     check t = do
