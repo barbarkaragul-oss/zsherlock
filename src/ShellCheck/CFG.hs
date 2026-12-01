@@ -211,7 +211,7 @@ buildGraph params root =
         result = CFGResult {
             cfGraph = mkGraph nodes edges,
             cfIdToRange = idToRange,
-            cfIdToNodes = M.fromListWith S.union $ map (\(id, n) -> (id, S.singleton n)) association,
+            cfIdToNodes = M.fromListWith S.union $ map (\(id, ns) -> (id, S.fromList ns)) association,
             cfPostDominators = findPostDominators mainExit $ mkGraph nodes onlyRealEdges
         }
     in
@@ -223,7 +223,7 @@ remapGraph remap (nodes, edges, mapping, assoc) =
         map (remapNode remap) nodes,
         map (remapEdge remap) edges,
         map (\(id, (a,b)) -> (id, (remapHelper remap a, remapHelper remap b))) mapping,
-        map (\(id, n) -> (id, remapHelper remap n)) assoc
+        map (\(id, ns) -> (id, map (remapHelper remap) ns)) assoc
     )
 
 prop_testRenumbering =
@@ -233,13 +233,13 @@ prop_testRenumbering =
             [(1,s), (3,s), (4, s), (8,s)],
             [(1,3,CFEFlow), (3,4, CFEFlow), (4,8,CFEFlow)],
             [(Id 0, (3,4))],
-            [(Id 1, 3), (Id 2, 4)]
+            [(Id 1, [3]), (Id 2, [4])]
             )
         after = (
             [(0,s), (1,s), (2,s), (3,s)],
             [(0,1,CFEFlow), (1,2, CFEFlow), (2,3,CFEFlow)],
             [(Id 0, (1,2))],
-            [(Id 1, 1), (Id 2, 2)]
+            [(Id 1, [1]), (Id 2, [2])]
             )
     in after == renumberGraph before
 
@@ -278,13 +278,13 @@ prop_testRemoveStructural =
             [(1,s), (2,s), (3, s), (4,s)],
             [(1,2,CFEFlow), (2,3, CFEFlow), (3,4,CFEFlow)],
             [(Id 0, (2,3))],
-            [(Id 0, 3)]
+            [(Id 0, [2,3])]
             )
         after = (
             [(1,s), (3,s), (4,s)],
             [(1,3,CFEFlow), (3,4,CFEFlow)],
             [(Id 0, (3,3))],
-            [(Id 0, 3)]
+            [(Id 0, [3,3])]
             )
     in after == removeUnnecessaryStructuralNodes before
 
@@ -358,7 +358,6 @@ data CFContext = CFContext {
     cfIsCondition :: Bool,
     cfIsFunction :: Bool,
     cfLoopStack :: [(Node, Node)],
-    cfTokenStack :: [Id],
     cfExitTarget :: Maybe Node,
     cfReturnTarget :: Maybe Node,
     cfParameters :: CFGParameters
@@ -367,7 +366,6 @@ newCFContext params = CFContext {
     cfIsCondition = False,
     cfIsFunction = False,
     cfLoopStack = [],
-    cfTokenStack = [],
     cfExitTarget = Nothing,
     cfReturnTarget = Nothing,
     cfParameters = params
@@ -375,14 +373,14 @@ newCFContext params = CFContext {
 
 -- The monad we generate a graph in
 type CFM a = RWS CFContext CFW Int a
-type CFW = ([LNode CFNode], [LEdge CFEdge], [(Id, (Node, Node))], [(Id, Node)])
+-- Nodes, edges, the start and end of each Id, and all nodes of each Id
+type CFW = ([LNode CFNode], [LEdge CFEdge], [(Id, (Node, Node))], [(Id, [Node])])
 
 newNode :: CFNode -> CFM Node
 newNode label = do
     n <- get
-    stack <- asks cfTokenStack
     put (n+1)
-    tell ([(n, label)], [], [], map (\c -> (c, n)) stack)
+    tell ([(n, label)], [], [], [])
     return n
 
 newNodeRange :: CFNode -> CFM Range
@@ -406,7 +404,13 @@ withFunctionScope p = do
 
 -- Anything that happens recursively in f will be attributed to this id
 under :: Id -> CFM a -> CFM a
-under id f = local (\c -> c { cfTokenStack = id:(cfTokenStack c) }) f
+under id f = do
+    first <- get
+    result <- f
+    next <- get
+    -- Nodes are numbered in order. The list is only made if it's asked for.
+    tell ([], [], [], [(id, [first .. next-1])])
+    return result
 
 nodeToRange :: Node -> Range
 nodeToRange n = Range n n
