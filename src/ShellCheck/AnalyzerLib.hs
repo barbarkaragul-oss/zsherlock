@@ -1292,8 +1292,14 @@ zshCompaddNames names args =
                     -- the argument is the rest of the word, or the next word
                     let (argument, rest') = if null more then (take 1 rest, drop 1 rest) else ([more], rest)
                     in (if c `elem` "dF" then argument else []) ++ zshCompaddNames names rest'
-                | c == 'o' -> zshCompaddNames names rest
+                | c == 'o' -> zshCompaddNames names $
+                    if null more then skipOrdering rest else rest
                 | otherwise -> option names more rest
+
+    -- The optional sort order consumes a word before the candidate arguments.
+    skipOrdering (order : rest)
+        | order `elem` ["match", "nosort", "numeric", "reverse"] = rest
+    skipOrdering args = args
 
 -- The specs given to _arguments and friends are often quoted and evaluated
 -- later, as in '($outputs)-j' or '*:x:compadd -a values'. The names in them
