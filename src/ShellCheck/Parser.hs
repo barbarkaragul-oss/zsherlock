@@ -778,6 +778,7 @@ prop_aZsh8 =
 prop_aZsh5 = not $ isOk readScript "#!/bin/bash\nfoo=$((? == 0))"
 prop_aZsh6 = isWarning readScript "#!/bin/bash\nif (( a[b:c] >= 1 )); then foo; fi"
 prop_aZshIndexedBadKey = not $ isOk readScript "#!/bin/zsh\ntypeset -a a; (( a[1:] ))"
+prop_aZshWholeArray = isOk readScript "#!/bin/zsh\na=(1 2)\na[@]+=3\na[*]=4"
 prop_aZshAssociativeKey = isOk readScript "#!/bin/zsh\ntypeset -A a; (( a[1:] ))"
 readArithmeticContents :: Monad m => SCParser m Token
 readArithmeticContents =
@@ -5150,9 +5151,10 @@ reparseIndicesWith extraAssociative root = process root
 
     parsed name pos src = do
         zsh <- isZsh
-        -- zsh: subscripts starting with ( have flags, as in a[(i)foo]
+        -- zsh: subscripts starting with ( have flags, as in a[(i)foo], and a[@]
+        -- and a[*] are the whole array
         case () of
-            _ | isAssociative name || (zsh && "(" `isPrefixOf` src) -> key
+            _ | isAssociative name || (zsh && ("(" `isPrefixOf` src || src `elem` ["@", "*"])) -> key
             -- Once the script identifies an indexed array, a bad arithmetic
             -- subscript is an error, rather than a string-key fallback.
             _ | zsh && name `Set.member` ownNames -> subParse pos (arithmetic <* eof) src
