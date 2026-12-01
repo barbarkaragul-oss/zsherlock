@@ -4376,9 +4376,10 @@ readAssignmentWordExt lenient = called "variable assignment" $ do
 
     if hasRightSpace || isEndOfCommand
       then do
-        -- zsh: `local a= b=` and `a= # none` aren't missing a value
+        -- zsh: `local a= b=`, `a= # none` and `LANG= cmd` aren't missing a value
         isClearlyEmpty <- isFollowedBy $ zshOnly >>
-            (void (char '#') <|> (readVariableName >> void (try (string "+=") <|> string "=")))
+            (void (char '#') <|> guard (variable `elem` ["LANG", "LANGUAGE"] || "LC_" `isPrefixOf` variable)
+                <|> (readVariableName >> void (try (string "+=") <|> string "=")))
         when (variable /= "IFS" && hasRightSpace && not isEndOfCommand && not isClearlyEmpty) $ do
             parseProblemAtWithEnd rightPosStart rightPosEnd WarningC 1007
                 "Remove space after = if trying to assign a value (for empty string, use var='' ... )."
@@ -5074,7 +5075,14 @@ intendedZshBraces positions notes script
     isRange _ = False
 
     -- With BRACE_CCL, {abc} expands to a b c
-    hasBraceCcl = any setsBraceCcl tokens
+    hasBraceCcl = any setsBraceCcl tokens && not (any unsetsBraceCcl tokens)
+    unsetsBraceCcl (T_SimpleCommand _ _ argv) =
+        case dropWhile (== "builtin") $ map (getLiteralStringDef "") argv of
+            "unsetopt" : names -> "braceccl" `elem` map normOption names
+            "setopt" : names -> "nobraceccl" `elem` map normOption names
+            _ -> False
+    unsetsBraceCcl _ = False
+    normOption = map toLower . filter (/= '_')
     setsBraceCcl (T_SimpleCommand _ _ argv) =
         case dropWhile (== "builtin") $ map (getLiteralStringDef "") argv of
             "setopt" : names -> "braceccl" `elem` map norm names
@@ -5082,7 +5090,7 @@ intendedZshBraces positions notes script
             "emulate" : flags -> afterO flags
             _ -> False
       where
-        norm = map toLower . filter (/= '_')
+        norm = normOption
         afterO flags = or [norm name == "braceccl" | (flag, name) <- zip flags (drop 1 flags), "-" `isPrefixOf` flag, "o" `isSuffixOf` flag]
     setsBraceCcl _ = False
     isCclContent [T_Literal _ s] = not (null s) && (all isAlphaNum s || isRange s)

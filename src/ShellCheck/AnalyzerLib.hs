@@ -122,6 +122,8 @@ data Parameters = Parameters {
     -- The names that this script sets or declares as a whole, rather than
     -- only element by element as in arr[key]=value
     wholeAssignments   :: Set.Set String,
+    -- The names of functions and aliases that this script defines
+    definedNames       :: Set.Set String,
     -- A map from Id to Token
     idMap              :: Map.Map Id Token,
     -- A map from Id to parent Token
@@ -301,6 +303,13 @@ makeParameters spec = params
                     T_DollarBraced _ _ l -> '[' `elem` takeWhile (`notElem` "=:") (concat $ oversimplify l)
                     _ -> False
             in Set.fromList [name | Assignment (_, t, name, _) <- variableFlow params, not $ isElement t],
+        definedNames =
+            let names t = case t of
+                    T_Function _ _ _ name _ -> [name]
+                    T_SimpleCommand _ _ (_:args) | t `isUnqualifiedCommand` "alias" ->
+                        [takeWhile (/= '=') s | s <- map onlyLiteralString args, '=' `elem` s]
+                    _ -> []
+            in Set.fromList . execWriter $ doAnalysis (tell . names) root,
         tokenPositions = asTokenPositions spec,
         cfgAnalysis = do
             guard $ extendedAnalysisMode /= ExtendedAnalysisNone
@@ -864,14 +873,32 @@ getVariableFlow params t =
     isZsh = shellType params == Zsh
 
     setRead t =
-        let read    = getReferencedVariables (parentMap params) t
-                      ++ (if isZsh then getZshReferencedVariables t else [])
+        let found   = getReferencedVariables (parentMap params) t
+            read    = if isZsh then dropZshPatterns t found ++ getZshReferencedVariables t else found
         in mapM_ (\v -> modify (Reference v:)) read
 
     setWritten t =
         let written = if isZsh then getZshModifiedVariables t else getModifiedVariables t
         in mapM_ (\v -> modify (Assignment v:)) written
 
+
+-- zsh: the -file in ${opts[(I)(-f|-file)]} is a pattern, not a variable, but the
+-- last in ${opts[(I)-f,last]} is a number
+dropZshPatterns t references =
+    case t of
+        T_DollarBraced _ _ l | isSearch $ dropWhile (/= '[') str ->
+            [r | r@(_, place, name) <- references, getId place /= getId l || name `elem` kept]
+          where
+            str = concat $ oversimplify l
+            kept = getIndexReferences afterComma ++ getOffsetReferences (getBracedModifier str)
+            afterComma = if ',' `elem` str then '[' : reverse (takeWhile (/= ',') $ reverse str) else ""
+        _ -> references
+  where
+    isSearch s =
+        case s of
+            '[':'(':rest -> let (flags, after) = span (`elem` "beiIkKrRnw") rest
+                            in ")" `isPrefixOf` after && any (`elem` "iIkKrR") flags
+            _ -> False
 
 leadType params t =
     case t of
@@ -1187,6 +1214,7 @@ getVariableForTestDashV t = do
 -- similar, and $vars in prompt strings like PROMPT='$(git_prompt_info) $x',
 -- which zsh expands each time it shows the prompt.
 prop_getZshReferencedVariables1 = zshReferencedNames "#!/bin/zsh\necho ${(f)lines} ${=words} ${(j:,:)list}" == ["lines", "words", "list"]
+prop_getZshReferencedVariables3 = zshReferencedNames "#!/bin/zsh\necho ${(j(|))list} ${(s.).)x}" == ["list", "x"]
 prop_getZshReferencedVariables2 = zshReferencedNames "#!/bin/zsh\nRPROMPT='$branch %~'" == ["branch"]
 zshReferencedNames s = [name | (_, _, name) <- concatMap getZshReferencedVariables (allTokens s)]
   where
@@ -1382,7 +1410,7 @@ getZshBracedReference s =
     let name = takeWhile isVariableChar . dropWhile (`elem` "=~^+#") $ dropFlags s
     in if null name then Nothing else Just name
   where
-    dropFlags ('(':rest) = drop 1 $ dropWhile (/= ')') rest
+    dropFlags ('(':rest) = snd $ zshFlags rest
     dropFlags x = x
 
 -- zsh: the key in name[key] is arithmetic for a normal array or a string, and a
@@ -1404,6 +1432,9 @@ prop_getZshModifiedVariables6 = zshModifiedNames "typeset -F x=1.5" == ["x"]
 prop_getZshModifiedVariables7 = zshModifiedNames "integer n=3 m" == ["n", "m"]
 prop_getZshModifiedVariables8 = zshModifiedNames "set -A arr a b" == ["arr"]
 prop_getZshModifiedVariables9 = zshModifiedNames "zparseopts -D -E -A opts h=help v+:=verbose" == ["opts", "help", "verbose"]
+prop_getZshModifiedVariables24 = zshModifiedNames "zparseopts -D -M -- h=o_help -help=h" == ["o_help"]
+prop_getZshModifiedVariables25 = zshModifiedNames "zparseopts -D -- h=o_help -help=h" == ["o_help", "h"]
+prop_getZshModifiedVariables26 = zshModifiedNames "zparseopts $flags -- h=o_help -help=h" == ["o_help"]
 prop_getZshModifiedVariables10 = zshModifiedNames "zstyle -s ':ctx' style value" == ["value"]
 prop_getZshModifiedVariables11 = zshModifiedNames "zstyle -a ':prezto:load' zmodule 'zmodules'" == ["zmodules"]
 prop_getZshModifiedVariables12 = zshModifiedNames "vared -p 'Name: ' name" == ["name"]
@@ -1556,9 +1587,14 @@ zshCommandAssignments base id prefix name args =
                 (t:rest) | Just s <- literal t, "-" `isPrefixOf` s, '=' `notElem` s -> go rest
                 (t:rest) | Just s <- literal t, '=' `elem` s ->
                     let arrayName = reverse . takeWhile (/= '=') $ reverse s
-                    in [(base, t, arrayName, DataArray SourceExternal) | isVariableName arrayName] ++ go rest
+                    in [(base, t, arrayName, DataArray SourceExternal) | isVariableName arrayName, not $ isMapped arrayName] ++ go rest
                 (_:rest) -> go rest
                 [] -> []
+
+        -- With -M, the h in `h=o_help -help=h` is the other option
+        isMapped name = mayMap && name `elem` map (takeWhile (`notElem` "+:=")) (mapMaybe literal args)
+        mayMap = any maps $ takeWhile ((`notElem` [Just "-", Just "--"]) . literal) args
+        maps t = maybe True (\s -> "-" `isPrefixOf` s && all isAlpha (drop 1 s) && 'M' `elem` s) $ literal t
 
     -- zstyle -s/-b ctx style NAME, -a ctx style NAME, -g NAME
     zstyleNames =
@@ -1573,7 +1609,7 @@ getReferencedVariables parents t =
         T_DollarBraced id _ l -> let str = concat $ oversimplify l in
             (t, t, getBracedReference str) :
                 map (\x -> (l, l, x)) (
-                    getIndexReferences (if isZshSearch str then afterSearch str else str)
+                    getIndexReferences str
                     ++ getOffsetReferences (getBracedModifier str))
         TA_Variable id name _ ->
             if isArithmeticAssignment t
@@ -1607,17 +1643,6 @@ getReferencedVariables parents t =
     literalizer t = case t of
         T_Glob _ s -> return s    -- Also when parsed as globs
         _          -> []
-
-    -- zsh: the -file in ${opts[(I)(-f|-file)]} is a pattern, but the last in
-    -- ${opts[(I)-f,last]} is a number. In bash, a parenthesis after the [ with
-    -- only these letters in it is hardly arithmetic.
-    afterSearch str = '[' : reverse (takeWhile (/= ',') . reverse $ if ',' `elem` str then str else "")
-    isZshSearch = matchesSearch . dropWhile (/= '[')
-    matchesSearch s =
-        case s of
-            '[':'(':rest -> let (flags, after) = span (`elem` "beiIkKrRnw") rest
-                            in ")" `isPrefixOf` after && any (`elem` "iIkKrR") flags
-            _ -> False
 
     getIfReference context token = maybeToList $ do
             str <- getVariableForTestDashV token

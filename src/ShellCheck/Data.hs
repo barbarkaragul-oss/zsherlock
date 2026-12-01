@@ -256,7 +256,7 @@ zshInternalVariables = [
     "zle_bracketed_paste", "ZPCRE_OP", "ZCURSES_COLORS", "ZCURSES_COLOR_PAIRS",
     "zcurses_attrs", "zcurses_colors", "zcurses_keycodes", "zcurses_windows",
     "ZLS_COLORS", "ZLS_COLOURS", "LISTPROMPT", "MENUPROMPT", "MENUSCROLL",
-    "MENUSELECT", "ZFTP_ACCOUNT", "ZFTP_CODE", "ZFTP_HOST", "ZFTP_IP", "ZFTP_PORT",
+    "MENUSELECT", "MENUMODE", "ZFTP_ACCOUNT", "ZFTP_CODE", "ZFTP_HOST", "ZFTP_IP", "ZFTP_PORT",
     "ZFTP_PREFS", "ZFTP_PWD", "ZFTP_REPLY", "ZFTP_SESSION", "ZFTP_SYSTEM",
     "ZFTP_TMOUT", "ZFTP_TYPE", "ZFTP_USER", "ZFTP_VERBOSE", "zgdbm_tied",
 
