@@ -3151,6 +3151,40 @@ prop_checkUnusedZshSingleIterator = verifyTree checkUnusedAssignments
     "#!/bin/zsh\nfor value in a b; do print hello; done"
 prop_checkUnusedZshTupleThenAssignment = verifyTree checkUnusedAssignments
     "#!/bin/zsh\nfor skip value in a b; do print -r -- \"$value\"; done\nskip=other"
+prop_checkUnusedZshRestSpec = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nlocal -A funcs=(); _arguments \"-f[functions]:*:function:compadd -k funcs\""
+prop_checkUnusedZshSharedGlobal = verifyNotTree checkUnusedAssignments
+    "# shellcheck shell=zsh\nMY_SETTING=1; f() { result=2; typeset -g other=3; }"
+prop_checkUnusedZshCompletionGlobal = verifyTree checkUnusedAssignments
+    "# shellcheck shell=zsh\n_foo() { _arguments '-a[all]' && ret=0; }"
+prop_checkUnusedZshBesideCompletion = verifyNotTree checkUnusedAssignments
+    "# shellcheck shell=zsh\nMY_SETTING=1; _foo() { _arguments '-a[all]'; }; compdef _foo foo"
+prop_checkUnusedZshDiscarded = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nread -r junk value; print $value"
+prop_checkUnusedBashDiscarded = verifyTree checkUnusedAssignments
+    "#!/bin/bash\nread -r junk value; echo $value"
+prop_checkUnusedZshScriptGlobal = verifyTree checkUnusedAssignments
+    "#!/bin/zsh\nMY_SETTING=1"
+prop_checkUnusedZshLoaderGlobal = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nMY_SETTING=1; source lib.zsh"
+prop_checkUnusedZshLocal = verifyTree checkUnusedAssignments
+    "# shellcheck shell=zsh\nf() { local result=1; }"
+prop_checkUnusedZshTypesetLocal = verifyTree checkUnusedAssignments
+    "# shellcheck shell=zsh\nf() { typeset -a result=(1); }"
+prop_checkUnusedZshMisspelledGlobal = verifyTree checkUnusedAssignments
+    "# shellcheck shell=zsh\ncounter=0; conuter=1; echo $counter"
+prop_checkUnusedBashGlobal = verifyTree checkUnusedAssignments
+    "# shellcheck shell=bash\nMY_SETTING=1"
+prop_checkUnusedZshComputedName = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nf() { local -a cmds_3=(a); compadd -a cmds_$1; }"
+prop_checkUnusedZshComputedSuffix = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nf() { local classic_left=1 name=${1}_left; print ${(P)name}; }"
+prop_checkUnusedZshComputedWord = verifyTree checkUnusedAssignments
+    "#!/bin/zsh\nf() { local -a cmds_3=(a); print cmds_$1; }"
+prop_checkUnusedZshPassedName = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nf() { local -a manip=(a b) tree=(c); for x in manip tree; do _describe desc $x; done; }"
+prop_checkUnusedZshSameWord = verifyTree checkUnusedAssignments
+    "#!/bin/zsh\nf() { local -a manip=(a b); print manip; }"
 prop_checkUnusedZshOutputOnly = verifyTree checkUnusedAssignments
     "#!/bin/zsh\nzstyle -s ':example' theme unused; zparseopts -A opts h=help"
 prop_checkUnused0 = verifyNotTree checkUnusedAssignments "var=foo; echo $var"
@@ -3237,7 +3271,11 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
     -- Oh My Zsh's ZSH_THEME_*, powerlevel10k's POWERLEVEL9K_* and spaceship's SPACESHIP_*
     isZshException name token = shellType params == Zsh &&
         (any (`isPrefixOf` name) ["ZSH_THEME_", "POWERLEVEL9K_", "SPACESHIP_"]
-            || name `elem` frameworkVariables || isTupleColumn token)
+            || name `elem` frameworkVariables || isTupleColumn token
+            || isSharedGlobal name token || isUsedByName name || name `elem` discardNames)
+
+    -- Names that say that the value isn't used
+    discardNames = ["discard", "discarded", "dummy", "garbage", "ignore", "ignored", "junk", "placeholder", "unused"]
 
     -- These exact public parameters are read by the vi-mode, history search,
     -- autosuggestions, Powerlevel10k/gitstatus and shunit2 frameworks.
@@ -3251,6 +3289,82 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
     -- column changes which elements are assigned to the other variables.
     isTupleColumn (T_ForIn _ (_:_:_) _ _) = True
     isTupleColumn _ = False
+
+    -- zsh: plugins, themes and functions are read into a running shell, where
+    -- other files use the globals they set. A complete script has none to
+    -- share, and neither does code that adds completions. One that's almost
+    -- the name of a variable that's used here is still reported.
+    isSharedGlobal name token =
+        not isCompleteScript && not (S.member name localNames)
+            && not (S.member (scopeOf token) completionScopes)
+            && not (any (isSimilar name) usedNames)
+    scopeOf x = getId <$> find isScope (NE.toList $ getPath (parentMap params) x)
+    isScope x = case x of
+        T_AnonymousFunction {} -> False
+        T_Script {} -> True
+        _ -> isFunction x
+    completionScopes = S.fromList [scopeOf x | x@T_SimpleCommand {} <- tokens, addsCompletions x]
+    addsCompletions x = maybe False (`elem` completionCommands) $ getCommandName x
+    completionCommands = [
+        "_alternative", "_arguments", "_call_program", "_describe", "_files", "_message", "_normal",
+        "_regex_arguments", "_requested", "_tags", "_values", "_wanted", "compadd", "compset"]
+    isCompleteScript = hasShebang t && not (any loadsFile tokens)
+    loadsFile x = case x of
+        T_SourceCommand {} -> True
+        T_SimpleCommand {} -> maybe False (`elem` ["source", "."]) $ getCommandName x
+        _ -> False
+    localNames = S.fromList [name | Assignment (base@T_SimpleCommand {}, _, name, _) <- flow, declaresLocal base]
+    declaresLocal x =
+        let flags = map snd $ getAllFlags x
+            inFunction = any isFunction . NE.toList $ getPath (parentMap params) x
+        in case getCommandName x of
+            Just cmd | cmd `elem` ["local", "private"] -> True
+            Just cmd | cmd `elem` ["typeset", "declare", "integer", "float", "readonly"] -> inFunction && "g" `notElem` flags
+            _ -> False
+    usedNames = [name | Reference (_, _, name) <- flow]
+    isSimilar a b = a /= b && length a > 3 && abs (length a - length b) <= 1 && (dist a b == 1 || isSwapped a b)
+    isSwapped (a:b:as) (c:d:cs) | a /= c = a == d && b == c && as == cs
+    isSwapped (a:as) (c:cs) | a == c = isSwapped as cs
+    isSwapped _ _ = False
+
+    -- zsh: ${(P)name}, compadd -a cmds_$x and _describe desc $x read variables
+    -- whose names are put together or passed on as words
+    isUsedByName name = usesNames && (S.member name words || any (fits name) computedWords)
+    tokens = execWriter $ doAnalysis (tell . (:[])) t
+    usesNames = any readsByName tokens
+    readsByName x = case x of
+        T_DollarBraced _ _ l -> case concat $ oversimplify l of
+            '(':rest -> 'P' `elem` zshFlagLetters rest
+            _ -> False
+        T_SimpleCommand _ _ ws ->
+            case dropWhile (`notElem` map Just ["compadd", "_describe", "eval"]) $ map getLiteralString ws of
+                Just "compadd" : args -> any takesNames args && Nothing `elem` args
+                _ : args -> Nothing `elem` args
+                _ -> False
+        _ -> False
+    takesNames arg = case arg of
+        Just ('-':c:letters) -> c /= '-' && any (`elem` "ak") (c:letters)
+        _ -> False
+    words = S.fromList $ concatMap wordsIn tokens
+    wordsIn x = mapMaybe getLiteralString $ case x of
+        T_SimpleCommand _ _ (cmd:args) | not $ isDeclaration cmd -> args
+        T_Array _ elements -> elements
+        T_IndexedElement _ indices _ -> indices
+        T_ForIn _ _ list _ -> list
+        _ -> []
+    isDeclaration cmd = getLiteralString cmd `elem` map Just ["local", "private", "typeset", "declare", "integer", "float", "readonly", "export", "unset", "set", "read"]
+    computedWords = nub $ concatMap computedIn tokens
+    computedIn x = case x of
+        T_NormalWord _ [T_DoubleQuoted _ parts] -> computedFrom parts
+        T_NormalWord _ parts -> computedFrom parts
+        _ -> []
+    computedFrom parts = case parts of
+        [T_Literal _ a, T_DollarBraced {}] -> affixes a ""
+        [T_DollarBraced {}, T_Literal _ b] -> affixes "" b
+        [T_Literal _ a, T_DollarBraced {}, T_Literal _ b] -> affixes a b
+        _ -> []
+    affixes a b = [(a, b) | all isVariableChar (a ++ b), length (a ++ b) > 3]
+    fits name (a, b) = a `isPrefixOf` name && b `isSuffixOf` name && length name > length a + length b
 
     stripSuffix = takeWhile isVariableChar
     defaultMap = Map.fromList $ zip (shellInternalVariables params ++ deferredReads) $ repeat ()
@@ -3315,7 +3429,8 @@ zshDeferredReads params root = execWriter $ doAnalysis (tell . readsAt) root
         let text = getLiteralStringDef "\0" word
         guard $ command /= "_arguments" || startsArgumentsSpec text
         fields <- if command == "_regex_arguments" then stripPrefix ":" text else Just text
-        afterName <- afterField fields
+        -- In -f[desc]:*pattern:message:action, skip the pattern
+        afterName <- afterField fields >>= \rest -> if "*" `isPrefixOf` rest then afterField rest else Just rest
         action <- afterField $ fromMaybe afterName (stripPrefix ":" afterName)
         guard $ '\0' `notElem` action
         return $ zshDeferredParameterNames action ++ compaddActionNames action
