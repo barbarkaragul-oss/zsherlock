@@ -3759,6 +3759,26 @@ prop_checkUnusedZshSpecsElsewhere = verifyNotTree checkUnusedAssignments
     "#!/bin/zsh\nlocal -a names=(a b)\nf() { local -a names; names=(a); _g $args; }\nargs+=( '--x=[strategy]: :(($names))' )\n_arguments $args"
 prop_checkUnusedZshSpecsInParameter = verifyNotTree checkUnusedAssignments
     "#!/bin/zsh\nlocal -a buf args; local opt; buf=(a); opt='[buffering of std${buf[1]}]: :(x y)'; args=( '-i'$opt ); _arguments $args"
+prop_checkUnusedZshCompletionData = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nlocal endpoint=demo; logger 'Using endpoint ($endpoint)'; compadd item"
+prop_checkUnusedZshBareLiteralParameter = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nlocal endpoint=demo; logger '$endpoint'"
+prop_checkUnusedZshStoredSpecExample = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nlocal -a paths=(here); local usage='--input[input]:path:_files -W paths'; print -r -- \"$usage\"; compadd item"
+prop_checkUnusedZshPrintedSpecArray = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nlocal -a paths=(here) usage=('--input[input]:path:_files -W paths'); print -rl -- \"$usage[@]\"; compadd item"
+prop_checkUnusedZshSpecHelpMentionsAction = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nlocal -a paths=(here); _arguments '--help[Example: _files -W paths prints candidates]: :_files'"
+prop_checkUnusedZshStoredGuardExample = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nlocal count=2; local -a usage=( // -'(( count ))' ); print -rl -- \"$usage[@]\"; compadd item"
+prop_checkUnusedZshStoredGuardForWrapper = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nlocal guard_count=2; local -a rules=( // -'(( guard_count ))' ); _run_rules \"$rules[@]\""
+prop_checkUnusedZshUnrelatedCommandLabel = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nlocal candidate_labels=old; formatter=printf; \"$formatter\" '%s\\n' _wanted tag candidate_labels description"
+prop_checkUnusedZshOptionalSequence = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nlocal candidate_labels; ${${(M)state:#*s}:+_sequence} _wanted -C \"$context[1]\" columns candidate_labels description compadd a"
+prop_checkUnusedZshSplitSpecAction = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nlocal -a choices=(a b) specs=( '(-o --option)'{-o+,--option}'[help]:value:_multi_parts . choices' ); _wrapper \"$specs[@]\""
 prop_checkUnusedZshHelpWithSyntax = verifyCodesTree checkUnusedAssignments [2034]
     "#!/bin/zsh\nlocal endpoint=demo; help_text='Usage: tool [--endpoint ${endpoint}]'; print -r -- \"$help_text\""
 prop_checkUnusedZshStoredCodeOnlyPrinted = verifyCodesTree checkUnusedAssignments [2034]
@@ -3964,17 +3984,33 @@ zshDeferredReads params root directReads =
     codeAt t@T_SimpleCommand {} =
         let (actions, guards) = completionSpecs t
         in concatMap actionCode actions ++ guards ++ commandCode t
-    -- Guards of _regex_arguments may be in arrays, as in rule=( // -'(( nest ))' )
-    codeAt (T_NormalWord _ [T_Literal _ "-", T_SingleQuoted _ code])
-        | usesCompletion && "((" `isPrefixOf` code = [code]
+    -- A guard can be stored in a nested spec array. Don't evaluate examples
+    -- that only reach an output command.
+    codeAt word@(T_NormalWord _ [T_Literal _ "-", T_SingleQuoted _ code])
+        | usesCompletion && "((" `isPrefixOf` code && not (isDisplayText word)
+        , any isArray (NE.tail $ getPath (parentMap params) word)
+            || maybe False isCompletionCommand (getClosestCommand (parentMap params) word) = [code]
     codeAt word = concatMap actionCode $ actionsIn word
+    isArray T_Array {} = True
+    isArray _ = False
 
-    -- Actions of specs that are in arrays of other functions or in other
-    -- parameters, like '-p[priority]:priority:_multi_parts . priorities'
+    -- Read the action field, rather than any colon-delimited substring in
+    -- the spec's help or in a word formatted for display.
     actionsIn word@(T_NormalWord _ parts)
-        | usesCompletion && any isQuoted parts =
-            [action | ':':action <- tails $ getLiteralStringDef "\0" word, callsHelper action, not (isPrinted word)]
+        | usesCompletion && any isQuoted parts && not (isDisplayText word)
+        , let text = getLiteralStringDef "\0" word
+        , isSpecPrefix text || startsWithBraceChoice parts
+        , Just action <- specFragmentAction text, callsHelper action = [action]
     actionsIn _ = []
+    startsWithBraceChoice (T_BraceExpansion _ options:_) =
+        all (maybe False ("-" `isPrefixOf`) . getLiteralString) options
+    startsWithBraceChoice _ = False
+    specFragmentAction text =
+        listToMaybe $ mapMaybe (\syntax -> zshSpecActionText syntax text) syntaxes
+      where
+        syntaxes = if ":" `isPrefixOf` text then ["_regex_arguments", "_arguments"] else ["_arguments"]
+    isSpecPrefix (first:_) = first `elem` "-+([*:0123456789"
+    isSpecPrefix _ = False
 
     readsAt t@T_SimpleCommand {} =
         concatMap actionReads (fst $ completionSpecs t) ++ commandReads t ++ labelReads t ++ helperReads t
@@ -4019,20 +4055,36 @@ zshDeferredReads params root directReads =
         T_DoubleQuoted {} -> True
         _ -> False
     laterReads t s
-        | (looksLikeCode s || usesCompletion && looksLikeSpec s) && not (isPrinted t || isOnlyPrintedLater t) = zshDeferredParameterNames s
+        | (looksLikeCode s || usesCompletion && looksLikeSpec s) && not (isDisplayText t) = zshDeferredParameterNames s
         | otherwise = []
     looksLikeCode s =
         let text = dropWhile isSpace s
             (name, rest) = span isVariableChar text
         in isVariableName name && "=" `isPrefixOf` rest
             || any (`isPrefixOf` text) ["$(", "((", "[[", "{ ", "eval ", "exec "]
-            || name `elem` ["for", "if", "while", "until", "case"] && ';' `elem` rest
+            || compoundStart name rest
             || text `matches` storedParameter
-    -- Only a parameter, as in title='$cmd[1]:t'
-    storedParameter = mkRegex "^\\$([a-zA-Z_][a-zA-Z_0-9]*(\\[[^]]+\\])?(:[a-z])*|\\{[a-zA-Z_][a-zA-Z_0-9]*\\})$"
-    -- In completion functions, text is mostly part of specs that other
-    -- functions get, like ': :(($names))' or '${def[local]}(-l --local)'
-    looksLikeSpec = any (`elem` "()[]{}=;|\"%&<>")
+    -- Require a control word as well as a leading keyword. A semicolon
+    -- inside prose beginning with "if" doesn't establish a command.
+    compoundStart name rest =
+        ";" `isInfixOf` rest && case name of
+            "if" -> "then" `elem` words rest
+            "case" -> "in" `elem` words rest
+            _ -> name `elem` ["for", "while", "until"] && "do" `elem` words rest
+
+    -- Only a parameter with explicit expansion syntax, as in $cmd[1]:t.
+    storedParameter = mkRegex "^\\$([a-zA-Z_][a-zA-Z_0-9]*(\\[[^]]+\\](:[a-z])*|(:[a-z])+)|\\{[a-zA-Z_][a-zA-Z_0-9]*\\})$"
+    -- Recognize a field structure, a leading option-exclusion group, or a
+    -- known completion action. Punctuation alone also occurs in ordinary data.
+    looksLikeSpec s =
+        let text = dropWhile isSpace s
+        in (isSpecPrefix text && isJust (specFragmentAction text))
+            || text `matches` exclusionPrefix
+            || case words text of
+                name:_:_ -> name `elem` ["_files", "_path_files", "_multi_parts", "_alternative", "_describe", "compadd"]
+                _ -> False
+    exclusionPrefix = mkRegex "^\\$\\{[a-zA-Z_][a-zA-Z_0-9]*\\[[^]]+\\]\\}\\(-"
+    isDisplayText t = isPrinted t || isOnlyPrintedLater t
 
     isOnlyPrintedLater t =
         case dropWhile isWord $ NE.toList $ getPath (parentMap params) t of
@@ -4043,6 +4095,8 @@ zshDeferredReads params root directReads =
         T_SingleQuoted {} -> True
         T_DoubleQuoted {} -> True
         T_DollarSingleQuoted {} -> True
+        T_Array {} -> True
+        T_IndexedElement {} -> True
         _ -> False
     printedUses = Map.fromListWith (&&)
         [ ((scope t, name), isOutputCommand t)
@@ -4077,8 +4131,8 @@ zshDeferredReads params root directReads =
     -- variable, as in `_main_complete - '' _wanted tag expl descr`
     labelReads (T_SimpleCommand _ _ argv) =
         case map getLiteralString argv of
-            -- A command that's only in a variable can be _sequence or so
-            first:args | maybe True isCompletionName first -> labels $ dropWhile (`notElem` map Just zshLabelHelpers) (first:args)
+            Just first:args | isCompletionName first -> labels $ dropWhile (`notElem` map Just zshLabelHelpers) (Just first:args)
+            _ | modifier:rest <- argv, optionalSequence modifier -> labels $ map getLiteralString rest
             words -> labels $ dropWhile (`elem` map Just zshPrecommandModifiers) words
       where
         labels (Just helper:args) | helper `elem` zshLabelHelpers =
@@ -4092,6 +4146,11 @@ zshDeferredReads params root directReads =
             Just ('-':_):rest -> skipOptions rest
             _ -> args
     labelReads _ = []
+    optionalSequence (T_NormalWord _ [T_DollarBraced _ True body]) =
+        case break (== ':') $ getLiteralStringDef "\0" body of
+            (prefix, ":+_sequence") -> prefix == "\0" || isVariableName prefix
+            _ -> False
+    optionalSequence _ = False
 
     -- A completion wrapper can forward options from a whole local array.
     -- An element expansion or an array with the same name elsewhere isn't it.
@@ -4317,12 +4376,7 @@ zshCompletionSpecs params allowUnknownWrapper = specsAt
         -- literal. A computed piece in the action itself is ambiguous.
         let text = getLiteralStringDef "\0" word
         guard $ command /= "_arguments" || startsArgumentsSpec word text
-        fields <- if command == "_regex_arguments" then stripPrefix ":" text else Just text
-        -- In -f[desc]:*pattern:message:action, skip the pattern
-        afterName <- afterField fields >>= \rest -> if "*" `isPrefixOf` rest then afterField rest else Just rest
-        -- _arguments has 1::message:action, but in a tag::action for
-        -- _alternative it's the description that's empty
-        afterField $ if command == "_alternative" then afterName else fromMaybe afterName (stripPrefix ":" afterName)
+        zshSpecActionText command text
     startsArgumentsSpec word ('\0':_) =
         case getWordParts word of
             T_BraceExpansion _ alternatives : _ -> all isOptionAlternative alternatives
@@ -4331,6 +4385,15 @@ zshCompletionSpecs params allowUnknownWrapper = specsAt
     startsArgumentsSpec _ [] = False
     isOptionAlternative = maybe False ("-" `isPrefixOf`) . getLiteralString
 
+zshSpecActionText :: String -> String -> Maybe String
+zshSpecActionText command text = do
+    fields <- if command == "_regex_arguments" then stripPrefix ":" text else Just text
+    -- In -f[desc]:*pattern:message:action, skip the pattern.
+    afterName <- afterField fields >>= \rest -> if "*" `isPrefixOf` rest then afterField rest else Just rest
+    -- _arguments has 1::message:action. In _alternative's tag::action
+    -- the empty field is the description.
+    afterField $ if command == "_alternative" then afterName else fromMaybe afterName (stripPrefix ":" afterName)
+  where
     afterField = go (0 :: Int)
       where
         go _ [] = Nothing
