@@ -1068,6 +1068,8 @@ prop_checkShorthandIfZshReadonlyNumeric = verify checkShorthandIf
     "#!/bin/zsh\ntypeset -ir count=1; ready && typeset -i count=2 || recover"
 prop_checkShorthandIfZshReadonlyElement = verify checkShorthandIf
     "#!/bin/zsh\ntypeset -Ar settings=( [mode]=old ); ready && settings[mode]=new || recover"
+prop_checkShorthandIfZshPrintText = verifyNot checkShorthandIf
+    "#!/bin/zsh\nready && builtin print \"Updating $REPLY\" || recover"
 prop_checkShorthandIfZshDynamicPrint = verify checkShorthandIf
     "#!/bin/zsh\nprint_flag=-v; ready && print $print_flag 'two words' || recover"
 checkShorthandIf params x@(T_OrIf _ (T_AndIf id _ b) (T_Pipeline _ _ t))
@@ -1153,7 +1155,10 @@ checkShorthandIf params x@(T_OrIf _ (T_AndIf id _ b) (T_Pipeline _ _ t))
     simpleOutput arg = case getLiteralString arg of
         Just ('-':flags@(_:_)) -> all (`elem` "rnl") flags
         Just _ -> True
-        Nothing -> False
+        -- "No such $1" can't be an option
+        Nothing -> case getWordParts arg of
+            T_Literal _ (c:_):_ -> c /= '-' && printData arg
+            _ -> False
     printData arg = not (runsCommands arg) && (not (unsetsZshUnset params) || isJust (getLiteralString arg))
     runsCommands x = not . null . execWriter $ doAnalysis (\y -> when (isCommandExpansion y) $ tell [()]) x
     isCommandExpansion x =
@@ -3746,6 +3751,14 @@ prop_checkUnusedZshDeferredLocalShadow = verifyNotTree checkUnusedAssignments
 prop_checkUnusedZshDeferredLocalAssignment = verifyTree checkUnusedAssignments
     "#!/bin/zsh\nf() { local GIT_DIR=oops; :; }; f"
 
+prop_checkUnusedZshStoredTitle = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\ntitle='$cmd[1]:t'; f() { local -a cmd; cmd=(${(z)1}); show \"$title\"; }; f x"
+prop_checkUnusedZshStoredLoop = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nf() { local j; code='\nfor j in $list; do\n  wait $j\ndone'; eval \"$code\"; }; f"
+prop_checkUnusedZshSpecsElsewhere = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nlocal -a names=(a b)\nf() { local -a names; names=(a); _g $args; }\nargs+=( '--x=[strategy]: :(($names))' )\n_arguments $args"
+prop_checkUnusedZshSpecsInParameter = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nlocal -a buf args; local opt; buf=(a); opt='[buffering of std${buf[1]}]: :(x y)'; args=( '-i'$opt ); _arguments $args"
 prop_checkUnusedZshHelpWithSyntax = verifyCodesTree checkUnusedAssignments [2034]
     "#!/bin/zsh\nlocal endpoint=demo; help_text='Usage: tool [--endpoint ${endpoint}]'; print -r -- \"$help_text\""
 prop_checkUnusedZshStoredCodeOnlyPrinted = verifyCodesTree checkUnusedAssignments [2034]
@@ -3951,7 +3964,17 @@ zshDeferredReads params root directReads =
     codeAt t@T_SimpleCommand {} =
         let (actions, guards) = completionSpecs t
         in concatMap actionCode actions ++ guards ++ commandCode t
-    codeAt _ = []
+    -- Guards of _regex_arguments may be in arrays, as in rule=( // -'(( nest ))' )
+    codeAt (T_NormalWord _ [T_Literal _ "-", T_SingleQuoted _ code])
+        | usesCompletion && "((" `isPrefixOf` code = [code]
+    codeAt word = concatMap actionCode $ actionsIn word
+
+    -- Actions of specs that are in arrays of other functions or in other
+    -- parameters, like '-p[priority]:priority:_multi_parts . priorities'
+    actionsIn word@(T_NormalWord _ parts)
+        | usesCompletion && any isQuoted parts =
+            [action | ':':action <- tails $ getLiteralStringDef "\0" word, callsHelper action, not (isPrinted word)]
+    actionsIn _ = []
 
     readsAt t@T_SimpleCommand {} =
         concatMap actionReads (fst $ completionSpecs t) ++ commandReads t ++ labelReads t ++ helperReads t
@@ -3964,6 +3987,7 @@ zshDeferredReads params root directReads =
     readsAt t@(T_DollarSingleQuoted _ s) = laterReads t s
     readsAt t@(T_DoubleQuoted _ parts)
         | any hasDollar parts = laterReads t $ concatMap literalPart parts
+    readsAt word@T_NormalWord {} = concatMap actionReads $ actionsIn word
     readsAt (T_DollarBraced _ _ body) =
         let text = getGlobOrLiteralString body
             widthReads = case text of
@@ -3990,16 +4014,25 @@ zshDeferredReads params root directReads =
             command:_:_ -> command == "compadd" || "_" `isPrefixOf` command
             _ -> False
 
+    isQuoted x = case x of
+        T_SingleQuoted {} -> True
+        T_DoubleQuoted {} -> True
+        _ -> False
     laterReads t s
-        | looksLikeCode s && not (isPrinted t || isOnlyPrintedLater t) = zshDeferredParameterNames s
+        | (looksLikeCode s || usesCompletion && looksLikeSpec s) && not (isPrinted t || isOnlyPrintedLater t) = zshDeferredParameterNames s
         | otherwise = []
     looksLikeCode s =
         let text = dropWhile isSpace s
             (name, rest) = span isVariableChar text
         in isVariableName name && "=" `isPrefixOf` rest
             || any (`isPrefixOf` text) ["$(", "((", "[[", "{ ", "eval ", "exec "]
+            || name `elem` ["for", "if", "while", "until", "case"] && ';' `elem` rest
             || text `matches` storedParameter
-    storedParameter = mkRegex "^\\$([a-zA-Z_][a-zA-Z_0-9]*\\[[^]]+\\]|\\{[a-zA-Z_][a-zA-Z_0-9]*\\})$"
+    -- Only a parameter, as in title='$cmd[1]:t'
+    storedParameter = mkRegex "^\\$([a-zA-Z_][a-zA-Z_0-9]*(\\[[^]]+\\])?(:[a-z])*|\\{[a-zA-Z_][a-zA-Z_0-9]*\\})$"
+    -- In completion functions, text is mostly part of specs that other
+    -- functions get, like ': :(($names))' or '${def[local]}(-l --local)'
+    looksLikeSpec = any (`elem` "()[]{}=;|\"%&<>")
 
     isOnlyPrintedLater t =
         case dropWhile isWord $ NE.toList $ getPath (parentMap params) t of
@@ -4035,11 +4068,17 @@ zshDeferredReads params root directReads =
     -- Functions of the completion system, rather than some `_log` of the script's own
     isCompletionCommand x = maybe False isCompletionName $ getCommandName x
     isCompletionName name = name == "compadd" || "_" `isPrefixOf` name && not (S.member name $ definedNames params)
+    usesCompletion = any completes tokens
+    completes x = case x of
+        T_SimpleCommand {} -> isCompletionCommand x
+        _ -> False
+
     -- _wanted and the like may follow another command or an option that's in a
     -- variable, as in `_main_complete - '' _wanted tag expl descr`
     labelReads (T_SimpleCommand _ _ argv) =
         case map getLiteralString argv of
-            Just first:args | isCompletionName first -> labels $ dropWhile (`notElem` map Just zshLabelHelpers) (Just first:args)
+            -- A command that's only in a variable can be _sequence or so
+            first:args | maybe True isCompletionName first -> labels $ dropWhile (`notElem` map Just zshLabelHelpers) (first:args)
             words -> labels $ dropWhile (`elem` map Just zshPrecommandModifiers) words
       where
         labels (Just helper:args) | helper `elem` zshLabelHelpers =
