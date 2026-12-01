@@ -570,7 +570,7 @@ checkWrongArithmeticAssignment params (T_SimpleCommand id [T_Assignment assignId
     isZshInteger = target `elem` zshIntegerParameters || fromMaybe False (do
         cfga <- cfgAnalysis params
         state <- CF.getIncomingState cfga assignId
-        variable <- Map.lookup target $ CF.variablesInScope state
+        variable <- CF.variableInScope state target
         let properties = CF.variableProperties variable
         return $ not (null properties) && all (\p -> S.member CFVPInteger p || S.member CFVPFloat p) properties)
     -- foo-bar is a name if there's no bar
@@ -1945,7 +1945,7 @@ checkNumberComparisons params (TC_Binary id typ op lhs rhs) = do
                 in fromMaybe False $ do
                     cfga <- cfgAnalysis params
                     state <- CF.getIncomingState cfga id
-                    value <- Map.lookup var $ CF.variablesInScope state
+                    value <- CF.variableInScope state var
                     return $ CF.numericalStatus (CF.variableValue value) >= CF.NumericalStatusMaybe
             _ ->
                 case oversimplify t of
@@ -3174,7 +3174,7 @@ checkSpacefulnessCfg' dirtyPass params token@(T_DollarBraced id _ list) =
     isClean = fromMaybe False $ do
         cfga <- cfgAnalysis params
         state <- CF.getIncomingState cfga id
-        value <- Map.lookup name $ CF.variablesInScope state
+        value <- CF.variableInScope state name
         return $ isCleanState value
 
     isCleanState state =
@@ -3305,7 +3305,7 @@ checkZshEmptyTestOperands params (T_Condition _ SingleBracket _ condition)
         guard $ isVariableName name
         cfga <- cfgAnalysis params
         state <- CF.getIncomingState cfga id
-        variable <- Map.lookup name $ CF.variablesInScope state
+        variable <- CF.variableInScope state name
         return $ CF.variableIsDefinitelyNonEmpty variable
 
     report part =
