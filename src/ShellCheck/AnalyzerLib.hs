@@ -1573,7 +1573,7 @@ getReferencedVariables parents t =
         T_DollarBraced id _ l -> let str = concat $ oversimplify l in
             (t, t, getBracedReference str) :
                 map (\x -> (l, l, x)) (
-                    getIndexReferences str
+                    getIndexReferences (if isZshSearch str then afterSearch str else str)
                     ++ getOffsetReferences (getBracedModifier str))
         TA_Variable id name _ ->
             if isArithmeticAssignment t
@@ -1607,6 +1607,17 @@ getReferencedVariables parents t =
     literalizer t = case t of
         T_Glob _ s -> return s    -- Also when parsed as globs
         _          -> []
+
+    -- zsh: the -file in ${opts[(I)(-f|-file)]} is a pattern, but the last in
+    -- ${opts[(I)-f,last]} is a number. In bash, a parenthesis after the [ with
+    -- only these letters in it is hardly arithmetic.
+    afterSearch str = '[' : reverse (takeWhile (/= ',') . reverse $ if ',' `elem` str then str else "")
+    isZshSearch = matchesSearch . dropWhile (/= '[')
+    matchesSearch s =
+        case s of
+            '[':'(':rest -> let (flags, after) = span (`elem` "beiIkKrRnw") rest
+                            in ")" `isPrefixOf` after && any (`elem` "iIkKrR") flags
+            _ -> False
 
     getIfReference context token = maybeToList $ do
             str <- getVariableForTestDashV token

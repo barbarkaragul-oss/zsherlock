@@ -361,6 +361,9 @@ prop_checkGrepRe20 = verifyNot checkGrepRe "grep --fixed-strings 'Foo*' file"
 prop_checkGrepRe21 = verifyNot checkGrepRe "grep -o 'x*' file"
 prop_checkGrepRe22 = verifyNot checkGrepRe "grep --only-matching 'x*' file"
 prop_checkGrepRe23 = verifyNot checkGrepRe "grep '.*' file"
+prop_checkGrepReZsh1 = verifyNot checkGrepRe "#!/bin/zsh\ngit branch | grep '* '; foo | grep \\* | grep -v '^*'"
+prop_checkGrepReZsh2 = verify checkGrepRe "#!/bin/zsh\ngrep '*foo*' file"
+prop_checkGrepReZsh3 = verify checkGrepRe "#!/bin/bash\ngit branch | grep '* '"
 
 checkGrepRe = CommandCheck (Basename "grep") check where
     check cmd = f cmd (arguments cmd)
@@ -384,7 +387,10 @@ checkGrepRe = CommandCheck (Basename "grep") check where
 
         unless (any (`elem` flags) grepGlobFlags) $ do
             let string = concat $ oversimplify re
-            if isConfusedGlobRegex string then
+            isZsh <- asks $ (== Zsh) . shellType
+            if isZsh && isLiteralStar string then
+                return ()
+              else if isConfusedGlobRegex string then
                 warn (getId re) 2063 "Grep uses regex, but this looks like a glob."
               else sequence_ $ do
                 char <- getSuspiciousRegexWildcard string
@@ -392,6 +398,8 @@ checkGrepRe = CommandCheck (Basename "grep") check where
                     "Note that unlike globs, " ++ [char] ++ "* here matches '" ++ [char, char, char] ++ "' but not '" ++ wordStartingWith char ++ "'."
       where
         flags = map snd $ getAllFlags cmd
+        -- A star at the start is a plain one: grep '* ' finds the current branch
+        isLiteralStar s = s == "*" || any (`isPrefixOf` s) ["* ", "^*"]
         grepGlobFlags = ["fixed-strings", "F", "include", "exclude", "exclude-dir", "o", "only-matching"]
 
     wordStartingWith c =
@@ -493,6 +501,9 @@ prop_checkTrapQuotesZsh4 = verify checkTrapQuotes "#!/bin/bash\nf() { local tmp=
 prop_checkTrapQuotesZshMixed = verifyNot checkTrapQuotes
     "#!/bin/zsh\nf() { local tmp=$1; trap \"rm $tmp\" EXIT INT; }"
 prop_checkTrapQuotes20 = verifyNot checkTrapQuotes "f() { declare -gr num; }; f; trap \"echo $num\" ERR"
+prop_checkTrapQuotesZsh5 = verifyNot checkTrapQuotes "#!/bin/zsh\ntrap \"rmdir ${(qqq)dir} 2>/dev/null; return 1\" INT"
+prop_checkTrapQuotesZsh6 = verify checkTrapQuotes "#!/bin/zsh\ntrap \"rmdir ${(f)dir}\" INT"
+prop_checkTrapQuotesZsh7 = verify checkTrapQuotes "#!/bin/zsh\ntrap \"rmdir $dir\" INT"
 checkTrapQuotes = CommandCheck (Exactly "trap") check where
     check t = do
         params <- ask
@@ -504,8 +515,17 @@ checkTrapQuotes = CommandCheck (Exactly "trap") check where
         && any ((`elem` [Just "EXIT", Just "0"]) . getLiteralString) (drop 1 $ arguments t)
     f (x:_) = checkTrap x
     f _ = return ()
-    checkTrap (T_NormalWord _ [T_DoubleQuoted _ rs]) = mapM_ checkExpansions rs
+    checkTrap (T_NormalWord _ [T_DoubleQuoted _ rs]) = do
+        params <- ask
+        unless (shellType params == Zsh && any isZshQuoted rs) $ mapM_ checkExpansions rs
     checkTrap _ = return ()
+    -- zsh: with ${(q)file}, it's clear that it's meant to be expanded now
+    isZshQuoted x =
+        case x of
+            T_DollarBraced _ _ l -> case concat $ oversimplify l of
+                '(':rest -> 'q' `elem` zshFlagLetters rest || any isZshQuoted (getWordParts l)
+                _ -> any isZshQuoted $ getWordParts l
+            _ -> False
     warning id = warn id 2064 "Use single quotes, otherwise this expands now rather than when signalled."
     checkExpansions (T_DollarExpansion id _) = warning id
     checkExpansions (T_Backticked id _) = warning id
@@ -1061,15 +1081,31 @@ getSingleUnmodifiedBracedString word =
 prop_checkAliasesUsesArgs1 = verify checkAliasesUsesArgs "alias a='cp $1 /a'"
 prop_checkAliasesUsesArgs2 = verifyNot checkAliasesUsesArgs "alias $1='foo'"
 prop_checkAliasesUsesArgs3 = verify checkAliasesUsesArgs "alias a=\"echo \\${@}\""
+prop_checkAliasesUsesArgsZsh1 = verifyNot checkAliasesUsesArgs "#!/bin/zsh\nalias a=\"ps | awk '{print \\$1}'\" b='x | awk '\"'\"'{print $1}'\"'\""
+prop_checkAliasesUsesArgsZsh2 = verifyNot checkAliasesUsesArgs "#!/bin/zsh\nalias a='f() { foo \"$1\" }; f'"
+prop_checkAliasesUsesArgsZsh3 = verify checkAliasesUsesArgs "#!/bin/zsh\nalias a='cp $1 /a'"
+prop_checkAliasesUsesArgsZsh4 = verify checkAliasesUsesArgs "#!/bin/zsh\nalias a='awk \"{print $1}\"'"
+prop_checkAliasesUsesArgsZsh5 = verify checkAliasesUsesArgs "#!/bin/bash\nalias a=\"ps | awk '{print \\$1}'\""
 checkAliasesUsesArgs = CommandCheck (Exactly "alias") (f . arguments)
   where
     re = mkRegex "\\$\\{?[0-9*@]"
     f = mapM_ checkArg
-    checkArg arg =
-        let string = getLiteralStringDef "_" arg in
-            when ('=' `elem` string && string `matches` re) $
+    checkArg arg = do
+        isZsh <- asks $ (== Zsh) . shellType
+        let string = getLiteralStringDef "_" arg
+            code = if isZsh then dropQuoted string else string
+        when ('=' `elem` string && code `matches` re && not (isZsh && string `matches` function)) $
                 err (getId arg) 2142
                     "Aliases can't use positional parameters. Use a function."
+    -- zsh: the $1 in awk '{print $1}' is for awk, and the one in f() { x $1 } for f
+    function = mkRegex "[A-Za-z0-9_-]+ *\\(\\) *\\{"
+    dropQuoted s =
+        case s of
+            '\\' : c : rest -> '\\' : c : dropQuoted rest
+            '"' : rest -> let (quoted, after) = break (== '"') rest in '"' : quoted ++ take 1 after ++ dropQuoted (drop 1 after)
+            '\'' : rest | (_, _:after) <- break (== '\'') rest -> dropQuoted after
+            c : rest -> c : dropQuoted rest
+            [] -> []
 
 
 prop_checkAliasesExpandEarly1 = verify checkAliasesExpandEarly "alias foo=\"echo $PWD\""
@@ -1079,6 +1115,8 @@ prop_checkAliasesExpandEarly4 = verifyNot checkAliasesExpandEarly "#!/bin/zsh\na
 prop_checkAliasesExpandEarly5 = verify checkAliasesExpandEarly "#!/bin/zsh\nalias here=\"cd $PWD\""
 prop_checkAliasesExpandEarly6 = verify checkAliasesExpandEarly "#!/bin/zsh\nalias now=\"echo $(date)\""
 prop_checkAliasesExpandEarly7 = verifyNot checkAliasesExpandEarly "#!/bin/zsh\nfor ft in pdf txt; do alias -s $ft=open; done"
+prop_checkAliasesExpandEarlyZsh9 = verifyNot checkAliasesExpandEarly "#!/bin/zsh\nalias x=\"${0:A:h}/x.zsh\""
+prop_checkAliasesExpandEarlyZsh10 = verify checkAliasesExpandEarly "#!/bin/zsh\nalias x=\"foo $1\""
 prop_checkAliasesExpandEarly8 = verify checkAliasesExpandEarly "#!/bin/bash\nalias ai=\"sudo $apt_pref install\""
 checkAliasesExpandEarly = CommandCheck (Exactly "alias") (f . arguments)
   where
@@ -1107,8 +1145,9 @@ checkAliasesExpandEarly = CommandCheck (Exactly "alias") (f . arguments)
             T_DollarArithmetic {} -> True
             T_DollarBraced _ _ l -> changingVariable . getBracedReference . concat $ oversimplify l
             _ -> False
+    -- $0 is the file that's being read, which is gone later
     changingVariable name =
-        all isDigit name || name `elem` ["@", "*", "#", "?", "!", "$", "-", "_", "argv", "ARGC",
+        all isDigit name && name /= "0" || name `elem` ["@", "*", "#", "?", "!", "$", "-", "_", "argv", "ARGC",
             "PWD", "OLDPWD", "RANDOM", "SECONDS", "EPOCHSECONDS", "EPOCHREALTIME", "LINENO",
             "HISTCMD", "status", "pipestatus"]
 
@@ -1245,6 +1284,8 @@ prop_checkWhileGetoptsCase5 = verifyNot checkWhileGetoptsCase "while getopts 'a:
 prop_checkWhileGetoptsCase6 = verifyNot checkWhileGetoptsCase "while getopts 'a:b' x; do case $y in a) foo;; esac; done"
 prop_checkWhileGetoptsCase7 = verifyNot checkWhileGetoptsCase "while getopts 'a:b' x; do case x$x in xa) foo;; xb) foo;; esac; done"
 prop_checkWhileGetoptsCase8 = verifyNot checkWhileGetoptsCase "while getopts 'a:b' x; do x=a; case $x in a) foo;; esac; done"
+prop_checkWhileGetoptsCaseZsh1 = verifyNot checkWhileGetoptsCase "#!/bin/zsh\nwhile getopts 'ab' x; do case $x in a) foo;; +a) bar;; b) baz;; \\?) x;; esac; done"
+prop_checkWhileGetoptsCaseZsh2 = verify checkWhileGetoptsCase "#!/bin/zsh\nwhile getopts 'ab' x; do case $x in a) foo;; +c) bar;; b) baz;; \\?) x;; esac; done"
 checkWhileGetoptsCase = CommandCheck (Exactly "getopts") f
   where
     f :: Token -> Analysis
@@ -1270,13 +1311,18 @@ checkWhileGetoptsCase = CommandCheck (Exactly "getopts") f
 
     check :: Id -> [String] -> Id -> [(CaseType, [Token], [Token])] -> Analysis
     check optId opts id list = do
+            isZsh <- asks $ (== Zsh) . shellType
             unless (Nothing `M.member` handledMap) $ do
                 mapM_ (warnUnhandled optId id) $ catMaybes $ M.keys notHandled
 
                 unless (any (`M.member` handledMap) [Just "*",Just "?"]) $
                     warn id 2220 "Invalid flags are not handled. Add a *) case."
 
-            mapM_ warnRedundant $ M.toList notRequested
+            -- zsh: +x gives the option as +x
+            let isPlus (key, _) = isZsh && case key of
+                    Just ('+':option@[_]) -> option `elem` opts
+                    _ -> False
+            mapM_ warnRedundant $ filter (not . isPlus) $ M.toList notRequested
 
         where
             handledMap = M.fromList (concatMap getHandledStrings list)

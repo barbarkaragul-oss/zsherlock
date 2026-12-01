@@ -339,7 +339,9 @@ zshForeignVariables = [
     "ProgramData", "ProgramFiles", "ProgramW6432", "CommonProgramFiles", "SystemRoot",
     "SystemDrive", "windir",
     -- RVM
-    "rvm_path", "rvm_bin_path", "rvm_prefix", "rvm_version", "rvm_ruby_string",
+    "rvm_path", "rvm_bin_path", "rvm_prefix", "rvm_version", "rvm_ruby_string", "ruby_string",
+    -- systemd and lxc
+    "container",
     -- Zsh Plugin Standard
     "zsh_loaded_plugins",
     -- Oh My Zsh: set in .zshrc

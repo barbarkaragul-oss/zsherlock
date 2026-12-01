@@ -950,9 +950,37 @@ readArithmeticContents =
     readSequence = do
         spacing
         start <- startSpan
-        l <- readAssignment `sepBy` (char ',' >> spacing)
+        l <- readElement `sepBy` (char ',' >> spacing)
         id <- endSpan start
         return $ TA_Sequence id l
+
+    -- zsh: a variable can hold a part of the expression, like the base in
+    -- $(( $base 255 )) or the operator in $(( 3 $op 4 ))
+    readElement = do
+        start <- startSpan
+        first <- readAssignment
+        rest <- readContinuation first
+        id <- endSpan start
+        return $ if null rest then first else TA_Sequence id (first:rest)
+    readContinuation previous = option [] . try $ do
+        zshOnly
+        next <- lookAhead anyChar
+        guard $ next == '$' || endsInExpansion previous && (isAlphaNum next || next `elem` "_(")
+        t <- readAssignment
+        (t:) <$> readContinuation t
+    endsInExpansion t =
+        case t of
+            TA_Expansion _ parts@(_:_) -> isExpansion $ last parts
+            TA_Binary _ _ _ x -> endsInExpansion x
+            TA_Unary _ _ x -> endsInExpansion x
+            _ -> False
+    isExpansion t =
+        case t of
+            T_DollarBraced {} -> True
+            T_DollarExpansion {} -> True
+            T_DollarArithmetic {} -> True
+            T_Backticked {} -> True
+            _ -> False
 
     readAssignment = chainr1 readTrinary readAssignmentOp
     readAssignmentOp = readComboOp ["=", "*=", "/=", "%=", "+=", "-=", "<<=", ">>=", "&=", "^=", "|="] TA_Assignment
@@ -2051,9 +2079,26 @@ readAmbiguous prefix expected alternative warner = do
     try expected <|> try (withAlt pos) <|> expected
   where
     withAlt pos = do
+        isZshCommand <- isFollowedBy $ zshOnly >> parensOfCommand
         t <- forgetOnFailure alternative
-        warner pos
+        unless isZshCommand $ warner pos
         return t
+
+    -- zsh tells them apart by the parentheses: it's arithmetic if the first )
+    -- without a matching ( is followed by another one
+    parensOfCommand = do
+        string prefix
+        skipToClosing
+        notFollowedBy2 $ char ')'
+    skipToClosing = do
+        c <- anyChar
+        case c of
+            ')' -> return ()
+            '(' -> skipToClosing >> skipToClosing
+            '\\' -> anyChar >> skipToClosing
+            '\'' -> skipMany (noneOf "'") >> char '\'' >> skipToClosing
+            '"' -> skipMany (void (noneOf "\"\\") <|> void (char '\\' >> anyChar)) >> char '"' >> skipToClosing
+            _ -> skipToClosing
 
 prop_readDollarBraceCommandExpansion1 = isOk readDollarBraceCommandExpansion "${ ls; }"
 prop_readDollarBraceCommandExpansion2 = isOk readDollarBraceCommandExpansion "${\nls\n}"
@@ -4331,7 +4376,10 @@ readAssignmentWordExt lenient = called "variable assignment" $ do
 
     if hasRightSpace || isEndOfCommand
       then do
-        when (variable /= "IFS" && hasRightSpace && not isEndOfCommand) $ do
+        -- zsh: `local a= b=` and `a= # none` aren't missing a value
+        isClearlyEmpty <- isFollowedBy $ zshOnly >>
+            (void (char '#') <|> (readVariableName >> void (try (string "+=") <|> string "=")))
+        when (variable /= "IFS" && hasRightSpace && not isEndOfCommand && not isClearlyEmpty) $ do
             parseProblemAtWithEnd rightPosStart rightPosEnd WarningC 1007
                 "Remove space after = if trying to assign a value (for empty string, use var='' ... )."
         value <- readEmptyLiteral
@@ -4888,8 +4936,12 @@ parseShell env name contents = do
                     then intendedZshBraces (positionMap userstate) notes script
                     else Set.empty
                 isIntendedBrace (ParseNote start _ _ code _) = code == 1083 && start `Set.member` intended
+                -- zsh: words like done are ordinary after a command, as in
+                -- `local done`, and typographic quotes in quotes are text. If
+                -- one of them is a mistake, the script usually doesn't parse.
+                isFineInZsh c = parseShellType userstate == Zsh && codeForParseNote c `elem` [1010, 1111, 1112]
             return newParseResult {
-                prComments = map toPositionedComment $ filter (not . isIntendedBrace) $ filter (not . isScriptLevelDisabled) notes,
+                prComments = map toPositionedComment $ filter (not . isIntendedBrace) $ filter (not . isFineInZsh) $ filter (not . isScriptLevelDisabled) notes,
                 prTokenPositions = Map.map startEndPosToPos (positionMap userstate),
                 prRoot = Just script
             }
