@@ -1549,6 +1549,8 @@ prop_readSingleQuoted5 = isWarning readSimpleCommand "foo='bar\ncow 'arg"
 prop_readSingleQuotedZsh1 = isOk readScript "#!/bin/zsh\n[[ $x == '\\' || $x == *'\\'* ]] && sed 's/a/\\'$'\n/' && foo '/  \\'"
 prop_readSingleQuotedZsh2 = isWarning readScript "#!/bin/zsh\necho 'the mirror\\''s file'"
 prop_readSingleQuotedZsh3 = isWarning readScript "#!/bin/zsh\necho 'it\\'s fine"
+prop_readSingleQuotedZsh5 = isWarning readScript "#!/bin/zsh\n_arguments '-o[dir]:dir:_path_files -W -\\' -x"
+prop_readSingleQuotedZsh6 = isOk readScript "#!/bin/zsh\nprintf '\\ek%s\\e\\\\' x"
 prop_readSingleQuotedZsh4 = isWarning readScript "#!/bin/bash\n[[ $x == '\\' ]]"
 prop_readSingleQuoted6 = isOk readSimpleCommand "foo='bar cow 'arg"
 prop_readSingleQuoted7 = isOk readSingleQuoted "'foo\x201C\&bar'"
@@ -1561,6 +1563,16 @@ readSingleQuoted = called "single quoted string" $ do
     let string = concat s
     endPos <- getPosition
     singleQuote <|> fail "Expected end of single quoted string"
+
+    -- zsh: '\' and '\'$'\n' are just that. It's a mistake in it\'s and it\''s,
+    -- and in words that end in a stray backslash.
+    zsh <- isZsh
+    when (zsh && odd (length . takeWhile (== '\\') $ reverse string)) $ do
+        next <- optionMaybe $ lookAhead anyChar
+        reopened <- isFollowedBy $ char '\'' >> satisfy isAlphaNum
+        let attached = maybe False (`elem` "$\"'`") next
+        when (maybe False isAlphaNum next || reopened || any isAlphaNum string && not attached) $
+            parseProblemAt (incSourceColumn endPos (-1)) InfoC 1003 "Want to escape a single quote? echo 'This is how it'\\''s done'."
 
     optional $ do
         c <- try . lookAhead $ suspectCharAfterQuotes <|> oneOf "'"
@@ -1877,13 +1889,9 @@ readSingleEscaped = do
 
     case x of
         '\'' -> do
-            -- zsh: '\' and '\'$'\n' are just that, but it\'s and it\''s aren't
+            -- In zsh, readSingleQuoted has a closer look
             zsh <- isZsh
-            intended <- isFollowedBy $ do
-                char '\''
-                optional $ char '\''
-                eof <|> void (satisfy $ not . isAlphaNum)
-            unless (zsh && intended) $
+            unless zsh $
                 parseProblemAt pos InfoC 1003 "Want to escape a single quote? echo 'This is how it'\\''s done'."
         _ -> return ()
 

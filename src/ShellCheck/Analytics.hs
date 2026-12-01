@@ -1086,6 +1086,10 @@ prop_checkConcatenatedDollarAt8 = verify checkConcatenatedDollarAt "echo \"$@\"'
 prop_checkConcatenatedDollarAt9 = verifyNot checkConcatenatedDollarAt "#!/bin/zsh\nsetopt \"prompt${^prompt_opts[@]}\""
 prop_checkConcatenatedDollarAt10 = verify checkConcatenatedDollarAt "#!/bin/zsh\necho \"foo${arr[@]}\""
 prop_checkConcatenatedDollarAtZsh11 = verifyNot checkConcatenatedDollarAt "#!/bin/zsh\necho \"%$^jobs[@]\" \"x ${(j:, :)arr[@]} ${(pj:$s:)arr[@]:t} ${(F)arr[@]}\""
+prop_checkConcatenatedDollarAtZsh13 = verifyNot checkConcatenatedDollarAt "#!/bin/zsh\nfoo -- \"$@$suffix\" \"$@$a$b\" \"$@\"$'\\0'"
+prop_checkConcatenatedDollarAtZsh14 = verify checkConcatenatedDollarAt "#!/bin/zsh\nfoo \"$@.txt\""
+prop_checkConcatenatedDollarAtZsh15 = verify checkConcatenatedDollarAt "#!/bin/zsh\nfoo \"$dir/$@\""
+prop_checkConcatenatedDollarAtZsh16 = verify checkConcatenatedDollarAt "#!/bin/bash\nfoo \"$@$suffix\""
 prop_checkConcatenatedDollarAtZsh12 = verify checkConcatenatedDollarAt "#!/bin/zsh\necho \"x ${(kv)arr[@]}\""
 checkConcatenatedDollarAt p word@T_NormalWord {}
     | not $ isQuoteFree (shellType p) (parentMap p) word
@@ -1097,12 +1101,24 @@ checkConcatenatedDollarAt p word@T_NormalWord {}
     hasContent (T_Literal _ "") = False
     hasContent _ = True
     array = find isArrayExpansion parts
-    for t = unless (isZshRcExpand t || isZshJoin t) $
+    for t = unless (isZshRcExpand t || isZshJoin t || isZshSuffixed) $
         err (getId t) 2145 "Argument mixes string and array. Use * or separate argument."
     -- zsh: ${^array} combines the text with each element, as in "prompt${^opts[@]}"
     isZshRcExpand t = shellType p == Zsh &&
         case t of
             T_DollarBraced _ _ l -> "^" `isPrefixOf` concat (oversimplify l)
+            _ -> False
+    -- zsh: "$@$suffix" and "$@"$'\0' add something to the last word, as in fzf's
+    -- completions and zpty. Text as in "$@.txt" is rather meant for each.
+    isZshSuffixed = shellType p == Zsh &&
+        case parts of
+            first : rest@(_:_) -> isArrayExpansion first && all isExpansion rest
+            _ -> False
+    isExpansion x =
+        case x of
+            T_DollarBraced {} -> not $ isArrayExpansion x
+            T_DollarExpansion {} -> True
+            T_DollarSingleQuoted {} -> True
             _ -> False
     -- zsh: "${(j:, :)array[@]}" and "${(F)array[@]}" are strings
     isZshJoin t = shellType p == Zsh &&
@@ -1122,8 +1138,10 @@ prop_checkArrayAsString6 = verifyNot checkArrayAsString "a=$*"
 prop_checkArrayAsString7 = verifyNot checkArrayAsString "a=( $@ )"
 prop_checkArrayAsString8 = verifyNot checkArrayAsString "#!/bin/zsh\nlocal p=\"${(j:*:)parts[@]}*\" q=\"${(F)lines[@]}\""
 prop_checkArrayAsString9 = verify checkArrayAsString "#!/bin/zsh\nlocal s=\"$@\""
+prop_checkArrayAsStringZsh10 = verifyNot checkArrayAsString "#!/bin/zsh\nlocal a=\"$@[-2]\" b=$@[1]"
+prop_checkArrayAsStringZsh11 = verify checkArrayAsString "#!/bin/zsh\nlocal a=\"$@[2,-1]\""
 checkArrayAsString params (T_Assignment id _ _ _ word) =
-    unless (isZshJoined params word) $
+    unless (isZshJoined params word || isZshElement params word) $
     if willConcatInAssignment word
     then
       warn (getId word) 2124
@@ -1133,6 +1151,17 @@ checkArrayAsString params (T_Assignment id _ _ _ word) =
         warn (getId word) 2125
           "Brace expansions and globs are literal in assignments. Quote it or use an array."
 checkArrayAsString _ _ = return ()
+
+-- zsh: $@[-1] and ${argv[2]} are one element
+isZshElement params word =
+    shellType params == Zsh && not (null arrays) && all isElement arrays
+  where
+    arrays = filter isArrayExpansion $ getWordParts word
+    isElement part =
+        case part of
+            T_DollarBraced _ _ l -> concat (oversimplify l) `matches` elementRegex
+            _ -> False
+    elementRegex = mkRegex "^[@*]\\[-?[0-9]+\\]$"
 
 -- zsh: ${(j:,:)array} and ${(F)array} join the elements into one string
 isZshJoined params word =
@@ -3498,6 +3527,12 @@ prop_checkUnassignedReferencesZsh13 = verifyNotTree checkUnassignedReferences "#
 prop_checkUnassignedReferencesZsh14 = verifyTree checkUnassignedReferences "# shellcheck shell=zsh\necho $plugin_dir"
 prop_checkUnassignedReferencesZsh15 = verifyNotTree checkUnassignedReferences "#!/bin/zsh\necho $http_proxy $curtag $git_info[prompt]"
 prop_checkUnassignedReferencesZsh16 = verifyTree checkUnassignedReferences "#!/bin/bash\necho $http_proxy"
+prop_checkUnassignedReferencesZsh30 = verifyNotTree checkUnassignedReferences "#!/bin/zsh\n_fzf_complete_foo() { [[ $prefix = */* ]] && x=$lbuf; echo $x; }"
+prop_checkUnassignedReferencesZsh31 = verifyTree checkUnassignedReferences "#!/bin/zsh\nfoo() { [[ $prefix = */* ]]; }"
+prop_checkUnassignedReferencesZsh26 = verifyNotTree checkUnassignedReferences "#!/bin/zsh\necho $test_abbr_long $test_abbr_short $test_abbr_long_2"
+prop_checkUnassignedReferencesZsh27 = verifyTree checkUnassignedReferences "#!/bin/zsh\necho $test_abbr_long $test_abbr_short"
+prop_checkUnassignedReferencesZsh28 = verifyTree checkUnassignedReferences "#!/bin/zsh\ntest_abbr_x=1; echo $test_abbr_long $test_abbr_short $test_abbr_other"
+prop_checkUnassignedReferencesZsh29 = verifyTree checkUnassignedReferences "#!/bin/bash\necho $test_abbr_long $test_abbr_short $test_abbr_long_2"
 prop_checkUnassignedReferencesZsh22 = verifyTree checkUnassignedReferences "#!/bin/zsh\nPR_RST=x; echo ${PM_RST}"
 prop_checkUnassignedReferencesZsh23 = verifyNotTree checkUnassignedReferences "#!/bin/zsh\nfzf_base=${FZF_BASE}"
 prop_checkUnassignedReferencesZsh24 = verifyNotTree checkUnassignedReferences "#!/bin/zsh\nZVM_INIT_DONE=1; echo $ZVM_INIT_MODE"
@@ -3655,7 +3690,25 @@ checkUnassignedReferences' includeGlobals params t = warnings
     -- A name that's almost the same as one that's set here is still reported.
     isZshForeign var =
         shellType params == Zsh && isNothing (getBestMatch var)
-            && ("_" `isPrefixOf` var || all isKeyLookup (Map.findWithDefault [] var placeMap))
+            && ("_" `isPrefixOf` var || all isKeyLookup (Map.findWithDefault [] var placeMap) || isInFamily var
+                || var `elem` ["prefix", "lbuf", "tokens"] && definesFzfCompletion)
+    -- fzf sets these for the completion functions of commands
+    definesFzfCompletion = isNothing $ doAnalysis (guard . not . isFzfCompletion) (rootNode params)
+    isFzfCompletion t = case t of
+        T_Function _ _ _ name _ -> "_fzf_complete_" `isPrefixOf` name
+        _ -> False
+    -- Three names like test_foo_x, test_foo_y and test_foo_z, and none is set:
+    -- these come from one place
+    isInFamily var =
+        case familyOf var of
+            Just family -> length (filter (\name -> familyOf name == Just family) unassignedNames) >= 3
+                && null [name | name <- Map.keys writeMap, familyOf name == Just family]
+            Nothing -> False
+    familyOf name =
+        case splitOn '_' name of
+            a : b : _ : _ | length (a ++ b) >= 6 -> Just (a, b)
+            _ -> Nothing
+    unassignedNames = filter isVariableName $ map fst unassigned
     placeMap = Map.fromListWith (++) [(name, [place]) | Reference (_, place, name) <- variableFlow params]
     isKeyLookup place =
         case place of
@@ -3902,8 +3955,10 @@ prop_checkCharRangeGlob8 = verifyNot checkCharRangeGlob "[[ arr[keykey] -gt 1 ]]
 prop_checkCharRangeGlob9 = verifyNot checkCharRangeGlob "read arr[keykey]" -- tr has 2313
 prop_checkCharRangeGlobZsh1 = verifyNot checkCharRangeGlob "#!/bin/zsh\nnoglob foo -d[noglobal]"
 prop_checkCharRangeGlobZsh2 = verify checkCharRangeGlob "#!/bin/zsh\nfoo -d[noglobal]"
+prop_checkCharRangeGlobZsh3 = verifyNot checkCharRangeGlob "#!/bin/zsh\nNAME=[async/eval] foo"
+prop_checkCharRangeGlobZsh4 = verify checkCharRangeGlob "#!/bin/zsh\nfoo name=[async/eval]"
 checkCharRangeGlob p t@(T_Glob id str) |
-  isCharClass str && not isIgnoredCommand && not (isDereferenced t) && not (isZshNoglobbed p t) =
+  isCharClass str && not isIgnoredCommand && not (isDereferenced t) && not (isZshNoglobbed p t) && not isZshValue =
     if ":" `isPrefixOf` contents
         && ":" `isSuffixOf` contents
         && contents /= ":"
@@ -3912,6 +3967,11 @@ checkCharRangeGlob p t@(T_Glob id str) |
         when ('[' `notElem` contents && hasDupes) $
             info id 2102 "Ranges can only match single chars (mentioned due to duplicates)."
   where
+    -- zsh: the value of x=[foo] isn't expanded
+    isZshValue = shellType p == Zsh &&
+        case NE.toList $ getPath (parentMap p) t of
+            _ : T_NormalWord {} : T_Assignment {} : _ -> True
+            _ -> False
     isCharClass str = "[" `isPrefixOf` str && "]" `isSuffixOf` str
     contents = dropNegation . drop 1 . take (length str - 1) $ str
     hasDupes = any ((>1) . length) . group . sort . filter (/= '-') $ contents
@@ -4751,6 +4811,10 @@ prop_checkRedirectedNowhereZsh1 = verifyNot checkRedirectedNowhere "#!/bin/zsh\n
 prop_checkRedirectedNowhereZsh2 = verify checkRedirectedNowhere "#!/bin/zsh\n> file"
 prop_checkRedirectedNowhereZsh3 = verify checkRedirectedNowhere "#!/bin/bash\n> file <<< text"
 prop_checkRedirectedNowhere2 = verify checkRedirectedNowhere "> file | grep foo"
+prop_checkRedirectedNowhereZsh4 = verifyNot checkRedirectedNowhere "#!/bin/zsh\nx=$(< file | grep foo)"
+prop_checkRedirectedNowhereZsh5 = verify checkRedirectedNowhere "#!/bin/zsh\ngrep foo | < bar"
+prop_checkRedirectedNowhereZsh6 = verify checkRedirectedNowhere "#!/bin/zsh\n2> file | grep foo"
+prop_checkRedirectedNowhereZsh7 = verify checkRedirectedNowhere "#!/bin/bash\nx=$(< file | grep foo)"
 prop_checkRedirectedNowhere3 = verify checkRedirectedNowhere "grep foo | > bar"
 prop_checkRedirectedNowhere4 = verifyNot checkRedirectedNowhere "grep foo > bar"
 prop_checkRedirectedNowhere5 = verifyNot checkRedirectedNowhere "foo | grep bar > baz"
@@ -4766,8 +4830,10 @@ checkRedirectedNowhere params token =
             guard . not $ shellType params == Zsh && hasInput single
             return $ warn (getId redir) 2188 "This redirection doesn't have a command. Move to its command (or use 'true' as no-op)."
 
-        T_Pipeline _ _ list -> forM_ list $ \x -> sequence_ $ do
+        T_Pipeline _ _ list -> forM_ (zip (True : repeat False) list) $ \(isFirst, x) -> sequence_ $ do
             redir <- getDanglingRedirect x
+            -- zsh runs $READNULLCMD for `< file | cmd`
+            guard . not $ shellType params == Zsh && isFirst && hasInput x
             return $ err (getId redir) 2189 "You can't have | between this redirection and the command it should apply to."
 
         _ -> return ()
@@ -5835,14 +5901,22 @@ prop_checkAssignToSelf1 = verify checkAssignToSelf "x=$x"
 prop_checkAssignToSelf2 = verify checkAssignToSelf "x=${x}"
 prop_checkAssignToSelf3 = verify checkAssignToSelf "x=\"$x\""
 prop_checkAssignToSelf4 = verifyNot checkAssignToSelf "x=$x mycmd"
-checkAssignToSelf _ t =
+prop_checkAssignToSelfZsh1 = verifyNot checkAssignToSelf "#!/bin/zsh\nx=(a b); x=\"$x\""
+prop_checkAssignToSelfZsh2 = verify checkAssignToSelf "#!/bin/zsh\nx=a; x=\"$x\""
+prop_checkAssignToSelfZsh3 = verify checkAssignToSelf "#!/bin/zsh\nx=(a b); x=$x"
+checkAssignToSelf params t =
     case t of
         T_SimpleCommand _ vars [] -> mapM_ check vars
         _ -> return ()
   where
+    -- zsh: x="$x" joins the elements of an array
+    joinsZshArray name value = shellType params == Zsh &&
+        case value of
+            T_NormalWord _ [T_DoubleQuoted {}] -> not $ null [() | Assignment (_, _, n, DataArray _) <- variableFlow params, n == name]
+            _ -> False
     check t =
         case t of
-            T_Assignment id Assign name [] t ->
+            T_Assignment id Assign name [] t | not (joinsZshArray name t) ->
                 case getWordParts t of
                     [T_DollarBraced _ _ b] -> do
                         when (Just name == getLiteralString b) $
@@ -5881,13 +5955,21 @@ prop_checkEqualsInCommand3f = verifyCodes checkEqualsInCommand [2281] "${var}=fo
 prop_checkEqualsInCommand4f = verifyCodes checkEqualsInCommand [2281] "${var[42]}=foo"
 prop_checkEqualsInCommand5f = verifyCodes checkEqualsInCommand [2281] "$var+=foo"
 
+prop_checkEqualsInCommandZsh1 = verifyNot checkEqualsInCommand "#!/bin/zsh\nfoo | =grep -o bar"
+prop_checkEqualsInCommandZsh2 = verify checkEqualsInCommand "#!/bin/zsh\n==grep foo"
+prop_checkEqualsInCommandZsh3 = verify checkEqualsInCommand "#!/bin/bash\n=grep -o bar"
 prop_checkEqualsInCommand1g = verifyCodes checkEqualsInCommand [2282] "411toppm=true"
 
 checkEqualsInCommand params originalToken =
     case originalToken of
-        T_SimpleCommand _ _ (word:_) -> check word
+        T_SimpleCommand _ _ (word:_) | not (isZshCommandPath word) -> check word
         _ -> return ()
   where
+    -- zsh: =grep is the path of grep
+    isZshCommandPath word = shellType params == Zsh &&
+        case word of
+            T_NormalWord _ (T_Literal _ ('=':c:rest) : _) -> isAlpha c && '=' `notElem` rest
+            _ -> False
     hasEquals t =
         case t of
             T_Literal _ s -> '=' `elem` s

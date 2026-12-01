@@ -486,8 +486,20 @@ prop_checkTrapQuotes16 = verify checkTrapQuotes "f() { readonly num=1; }; trap \
 prop_checkTrapQuotes17 = verify checkTrapQuotes "readonly -f num; trap \"echo $num\" ERR"
 prop_checkTrapQuotes18 = verifyNot checkTrapQuotes "builtin readonly num; trap \"echo $num\" ERR"
 prop_checkTrapQuotes19 = verify checkTrapQuotes "f() { local -r num; }; f; trap \"echo $num\" ERR"
+prop_checkTrapQuotesZsh1 = verifyNot checkTrapQuotes "#!/bin/zsh\nf() { local tmp=$1; trap \"rm $tmp\" EXIT; }"
+prop_checkTrapQuotesZsh2 = verify checkTrapQuotes "#!/bin/zsh\ntrap \"rm $tmp\" EXIT"
+prop_checkTrapQuotesZsh3 = verify checkTrapQuotes "#!/bin/zsh\nf() { local tmp=$1; trap \"rm $tmp\" INT; }"
+prop_checkTrapQuotesZsh4 = verify checkTrapQuotes "#!/bin/bash\nf() { local tmp=$1; trap \"rm $tmp\" EXIT; }"
 prop_checkTrapQuotes20 = verifyNot checkTrapQuotes "f() { declare -gr num; }; f; trap \"echo $num\" ERR"
-checkTrapQuotes = CommandCheck (Exactly "trap") (f . arguments) where
+checkTrapQuotes = CommandCheck (Exactly "trap") check where
+    check t = do
+        params <- ask
+        unless (isZshFunctionExit params t) $ f (arguments t)
+    -- zsh: an EXIT trap that's set in a function runs after the function, when
+    -- its local variables are gone
+    isZshFunctionExit params t = shellType params == Zsh
+        && any isFunction (NE.toList $ getPath (parentMap params) t)
+        && any ((`elem` [Just "EXIT", Just "0"]) . getLiteralString) (drop 1 $ arguments t)
     f (x:_) = checkTrap x
     f _ = return ()
     checkTrap (T_NormalWord _ [T_DoubleQuoted _ rs]) = mapM_ checkExpansions rs
