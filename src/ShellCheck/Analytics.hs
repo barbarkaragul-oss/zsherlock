@@ -1314,40 +1314,124 @@ checkArrayAsString params t@(T_Assignment id _ name _ word) =
           "Brace expansions and globs are literal in assignments. Quote it or use an array."
 checkArrayAsString _ _ = return ()
 
--- zsh: an assignment to a name that the same function declares with integer
--- or float, or typeset -i, -F or -E, is arithmetic, as in integer n; n=a?1:2
+-- zsh: a numeric declaration must have executed before the assignment.
+prop_checkArrayAsStringZshIntegerLater = verify checkArrayAsString "#!/bin/zsh\nf() { ret=flag?1:2; integer ret; }"
+prop_checkArrayAsStringZshIntegerConditional = verify checkArrayAsString "#!/bin/zsh\nf() { if cond; then integer ret; fi; ret=flag?1:2; }"
+prop_checkArrayAsStringZshIntegerUnset = verify checkArrayAsString "#!/bin/zsh\nf() { integer ret; if cond; then unset ret; fi; ret=flag?1:2; }"
+prop_checkArrayAsStringZshIntegerCallee = verify checkArrayAsString "#!/bin/zsh\nclear() { unset ret; }\nf() { integer ret; clear; ret=flag?1:2; }"
+prop_checkArrayAsStringZshIntegerFlags = verifyNot checkArrayAsString "#!/bin/zsh\nf() { integer -i 16 ret; ret=flag?1:2; float -E 4 val; val=a*b; }"
 isZshNumericAssignment params t name =
-    shellType params == Zsh && any declaresHere (variableFlow params)
+    shellType params == Zsh && fromMaybe False (listToMaybe $ mapMaybe typeChange $ zshPriorCommands params t)
   where
-    scope = zshCodeScope params t
-    declaresHere (Assignment (base@T_SimpleCommand {}, _, declared, _)) =
-        declared == name && numeric base && zshCodeScope params base == scope
-    declaresHere _ = False
-    numeric base =
-        case getCommandName base of
-            Just command | command `elem` ["integer", "float"] -> True
-            Just command -> command `elem` ["local", "typeset", "declare", "private"]
-                && any (`elem` ["i", "F", "E"]) (map snd $ getAllFlags base)
-            Nothing -> False
+    declares cmd = any (\(_, _, declared, _) -> declared == name) (getZshModifiedVariables cmd)
+    isDeclaration command = command `elem` ["integer", "float", "typeset", "local", "declare", "private"]
+    numeric command args =
+        let flags = takeWhile (/= "--") args in
+        not (any (numericFlag '+') flags)
+        && (command `elem` ["integer", "float"] || any (numericFlag '-') flags)
+    numericFlag sign (prefix:letters) = prefix == sign && any (`elem` "iFE") letters
+    numericFlag _ _ = False
+    typeChange cmd =
+        case zshDirectSimpleCommand cmd >>= (\simple -> (,) simple <$> zshBuiltinWords simple) of
+            Just (simple, (command, args)) | isDeclaration command && declares simple -> Just (numeric command args)
+            _ | any mayChangeType (zshOwnTokens cmd) -> Just False
+            _ -> Nothing
+    mayChangeType cmd =
+        case zshBuiltinWords cmd of
+            Just ("unset", args) -> "-m" `elem` args
+                || any (\arg -> null arg || takeWhile (/= '[') arg == name) args
+            Just (command, _)
+                | command `elem` ["eval", "source", "."] -> True
+                | isDeclaration command -> declares cmd
+                | null command || S.member command (definedNames params) -> True
+            _ -> False
 
--- zsh: ${name[@]} of a name that the script only sets as a string is that
--- one string, as in local tag=$(cmd); [[ ${tag[@]:0:4} == tags ]]. Only
--- assignments of a value count, not declarations like `local tag` or tests
--- like [[ -n $tag ]].
+-- zsh: a recent initialization of a local scalar can make [@] a one-word
+-- expansion. A write in another scope or a potential writer between the
+-- initialization and use is not evidence of the parameter's current type.
 isZshScalarExpansion params word =
     shellType params == Zsh && not (null arrays) && all scalar arrays
   where
     arrays = filter isArrayExpansion $ getWordParts word
-    scalar part =
-        case part of
-            T_DollarBraced _ _ l ->
-                let name = getBracedReference (concat $ oversimplify l)
-                    types = [dataType | Assignment (_, _, assigned, dataType) <- variableFlow params,
-                                        assigned == name, isTrueAssignmentSource dataType]
-                in isVariableName name && not (null types) && all isString types
+    prior = dropWhile pureCondition $ zshPriorCommands params word
+    scalar (T_DollarBraced _ _ l) =
+        let text = concat $ oversimplify l
+            (name, suffix) = span isVariableChar text
+        in isVariableName name && "[@]" `isPrefixOf` suffix && scalarLocal name
+    scalar _ = False
+    scalarLocal name =
+        case map zshDirectSimpleCommand (take 2 prior) of
+            Just first : rest
+                | local first && scalarWrite name first -> True
+                | T_SimpleCommand _ [assignment] [] <- first
+                , scalarAssignment name assignment
+                , Just declaration : _ <- rest
+                , local declaration -> any (\(_, _, declared, _) -> declared == name) $
+                                       getZshModifiedVariables declaration
             _ -> False
-    isString (DataString _) = True
-    isString _ = False
+    local cmd = case zshBuiltinWords cmd of
+        Just ("local", args) -> not (any (=="-g") args)
+        _ -> False
+    scalarWrite name cmd = any (\(_, place, _, kind) -> case kind of
+        DataString _ -> scalarAssignment name place
+        _ -> False) (getZshModifiedVariables cmd)
+    scalarAssignment name (T_Assignment _ Assign assigned [] value) =
+        name == assigned && case value of T_Array {} -> False; _ -> True
+    scalarAssignment _ _ = False
+    pureCondition cmd = condition cmd && not (any writes (zshOwnTokens cmd))
+    condition (T_Pipeline _ [] [cmd]) = condition cmd
+    condition (T_Redirecting _ [] cmd) = condition cmd
+    condition (T_Annotation _ _ cmd) = condition cmd
+    condition (T_AndIf _ left right) = condition left && condition right
+    condition (T_OrIf _ left right) = condition left && condition right
+    condition (T_Condition _ DoubleBracket DoubleBracket _) = True
+    condition _ = False
+    writes = any (isTrueAssignmentSource . fourth) . getZshModifiedVariables
+    fourth (_, _, _, x) = x
+
+-- Earlier sibling commands, most recent first, without crossing into a
+-- caller or assuming a loop body has only run once.
+zshPriorCommands params t = concatMap earlier $ takeWhile (not . boundary . snd) pairs
+  where
+    path = NE.toList $ getPath (parentMap params) t
+    pairs = zip path (drop 1 path)
+    boundary node = isFunctionOrAnonymous node || case node of
+        T_SourceCommand {} -> True
+        T_ForIn {} -> True
+        T_ForArithmetic {} -> True
+        T_WhileExpression {} -> True
+        T_UntilExpression {} -> True
+        T_RepeatExpression {} -> True
+        _ -> False
+    earlier (child, T_AndIf _ left right) | same child right = [left]
+    earlier (child, T_OrIf _ left right) | same child right = [left]
+    earlier (child, parent@T_IfExpression {}) =
+        case find (any (same child)) (getCommandSequences parent) of
+            Just commands -> reverse (takeWhile (not . same child) commands)
+                ++ [parent | not (firstCondition child parent)]
+            Nothing -> []
+    earlier (child, parent) =
+        case find (any (same child)) (getCommandSequences parent) of
+            Just commands -> reverse (takeWhile (not . same child) commands)
+            Nothing -> []
+    firstCondition child (T_IfExpression _ ((condition, _):_) _) = any (same child) condition
+    firstCondition _ _ = False
+    same left right = getId left == getId right
+
+-- The scope summary answers whether an option may be on. Keep its old
+-- suppression behavior unless it depends solely on a newly modeled wrapper
+-- and we have no preceding command that enables the option.
+zshCanSuppressOption params option active t =
+    active && (shellType params /= Zsh || fromMaybe legacy (listToMaybe changes))
+  where
+    legacy = S.member option $ zshLegacyPositiveOptions params
+    changes = mapMaybe optionState
+        [change | cmd <- zshPriorCommands params t,
+                  simple <- maybeToList (zshDirectSimpleCommand cmd),
+                  change <- reverse (zshCommandOptionChanges simple)]
+    optionState (ZshSetOption name) | option == name = Just True
+    optionState (ZshUnsetOption name) | option == name = Just False
+    optionState _ = Nothing
 
 -- zsh: $@[-1] and ${argv[2]} are one element
 isZshElement params word =
@@ -3828,7 +3912,11 @@ prop_checkUnusedZshSeparateOptionScopes = verifyCodesTree checkUnusedAssignments
     "#!/bin/zsh\nf() { local -a choices=(a) flags=(-a choices); print -l -- \"$flags[@]\"; }\ng() { local -a flags=(-q); _files \"$flags[@]\"; }\nf; g"
 prop_checkUnusedZshWrapperOptionArray = verifyNotTree checkUnusedAssignments
     "#!/bin/zsh\nlocal -a labels=(a) opts=(-F labels); _sys_calls \"$opts[@]\""
-prop_checkUnusedZshDefaultUser = verifyNotTree checkUnusedAssignments "#!/bin/zsh\nDEFAULT_USER=`whoami`"
+prop_checkUnusedZshDefaultUser = verifyNotTree checkUnusedAssignments "#!/bin/zsh\nPOWERLEVEL9K_LEFT_PROMPT_ELEMENTS=(context)\nDEFAULT_USER=$(whoami)"
+prop_checkUnusedZshDefaultUserUnrelated = verifyTree checkUnusedAssignments "#!/bin/zsh\nDEFAULT_USER=guest\nprint done"
+prop_checkUnusedZshDefaultUserLocal = verifyTree checkUnusedAssignments "#!/bin/zsh\nPOWERLEVEL9K_LEFT_PROMPT_ELEMENTS=(context)\nf() { local DEFAULT_USER=guest; }"
+prop_checkUnusedZshPrintfShadow = verifyTree checkUnusedAssignments "#!/bin/zsh\nprintf() { print -r -- \"$@\"; }\nvalue=1\nprintf %d value"
+prop_checkUnusedZshPrintfExplicit = verifyNotTree checkUnusedAssignments "#!/bin/zsh\nprintf() { print -r -- \"$@\"; }\nvalue=1\nbuiltin printf %d value"
 -- zsh: allexport set in a function that keeps its options local holds only there
 prop_checkUnusedZshLocalAllexport1 = verifyNotTree checkUnusedAssignments "#!/bin/zsh\nf() { setopt localoptions allexport; x=1; }"
 prop_checkUnusedZshLocalAllexport2 = verifyTree checkUnusedAssignments "#!/bin/zsh\nf() { setopt localoptions allexport; }\nx=1"
@@ -3849,7 +3937,8 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
     unused = Map.assocs $ Map.difference assignments references
 
     warnFor (name, token) =
-        unless ("_" `isPrefixOf` name || hasAllexportAt params token || isZshException name token) $
+        unless ("_" `isPrefixOf` name || isZshException name token
+                || zshCanSuppressOption params "allexport" (hasAllexportAt params token) token) $
             warn (getId token) 2034 $
                 name ++ " appears unused. Verify use (or export if used externally)."
 
@@ -3858,6 +3947,7 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
     isZshException name token = shellType params == Zsh &&
         (any (`isPrefixOf` name) ["ZSH_THEME_", "POWERLEVEL9K_", "SPACESHIP_"]
             || name `elem` frameworkVariables || isTupleColumn token
+            || name == "DEFAULT_USER" && promptConfig && zshCodeScope params token == Just (getId script)
             || name == "ZTR_TEARDOWN_ARGS" && any (isJust . ztrCodeArg) tokens
             || isSharedGlobal name token || isUsedByName name || intentionallyDiscarded name token
             || shadowsExternalParameter name token)
@@ -3882,11 +3972,21 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
             guard $ getLiteralString cmd == Just "local" && not (any isFlag args)
             return $ any ((== Just name) . getLiteralString) args)
 
+    -- DEFAULT_USER is common outside prompts too. Require evidence of a
+    -- supported prompt in this script before treating it as configuration.
+    script = case t of T_Annotation _ _ root -> root; _ -> t
+    promptConfig = any promptAssignment flow
+    promptAssignment (Assignment (_, token, name, _)) =
+        "POWERLEVEL9K_" `isPrefixOf` name || case token of
+            T_Assignment _ _ "ZSH_THEME" [] value ->
+                getLiteralString value `elem` map Just ["agnoster", "powerlevel9k/powerlevel9k", "powerlevel10k/powerlevel10k"]
+            _ -> False
+    promptAssignment _ = False
+
     -- These exact public parameters are read by the vi-mode, history search,
-    -- autosuggestions, Powerlevel10k/gitstatus and shunit2 frameworks, and
-    -- DEFAULT_USER by the agnoster and Powerlevel9k/10k prompts.
+    -- autosuggestions, Powerlevel10k/gitstatus and shunit2 frameworks.
     frameworkVariables =
-        ["DEFAULT_USER", "MODE_INDICATOR", "HISTORY_SUBSTRING_SEARCH_HIGHLIGHT_FOUND",
+        ["MODE_INDICATOR", "HISTORY_SUBSTRING_SEARCH_HIGHLIGHT_FOUND",
          "HISTORY_SUBSTRING_SEARCH_HIGHLIGHT_NOT_FOUND", "HISTORY_SUBSTRING_SEARCH_GLOBBING_FLAGS",
          "ZSH_AUTOSUGGEST_USE_ASYNC", "P9K_TASKWARRIOR_OVERDUE_COUNT", "P9K_TASKWARRIOR_PENDING_COUNT",
          "VCS_STATUS_REMOTE_BRANCH", "SHUNIT_PARENT"]
@@ -5133,7 +5233,7 @@ prop_checkCdAndBack8 = verifyNot checkCdAndBack "cd tmp\nfoo\n# shellcheck disab
 prop_checkCdAndBackZsh1 = verifyNot checkCdAndBack "#!/bin/zsh\nf() { emulate -L zsh -o err_exit; for d in */; do cd $d; foo; cd ..; done; }"
 prop_checkCdAndBackZsh2 = verify checkCdAndBack "#!/bin/zsh\nf() { emulate -L zsh -o err_exit; }\nfor d in */; do cd $d; foo; cd ..; done"
 checkCdAndBack params t =
-    unless (hasErrexit params) $ mapM_ doList $ getCommandSequences t
+    unless (shellType params /= Zsh && hasErrexit params) $ mapM_ doList $ getCommandSequences t
   where
     isCdRevert t =
         case oversimplify t of
@@ -5154,7 +5254,7 @@ checkCdAndBack params t =
 
     doList list = sequence_ $ do
         cd <- findCdPair $ mapMaybe getCandidate list
-        guard . not $ zshSetsLocallyAt params "errexit" t
+        guard . not $ zshCanSuppressOption params "errexit" (hasErrexitAt params t) t
         return $ info cd 2103 "Use a ( subshell ) to avoid having to cd back."
 
 prop_checkLoopKeywordScope1 = verify checkLoopKeywordScope "continue 2"
@@ -5862,6 +5962,11 @@ prop_checkTestArgumentSplittingZshScalar3 = verify checkTestArgumentSplitting "#
 prop_checkTestArgumentSplittingZshScalar4 = verify checkTestArgumentSplitting "#!/bin/zsh\n[[ -n \"${marks[@]}\" ]]"
 prop_checkTestArgumentSplittingZshScalar5 = verify checkTestArgumentSplitting "#!/bin/zsh\nf() { local reply; g; [[ ${reply[@]} == x ]]; }"
 prop_checkTestArgumentSplittingZshScalar6 = verifyNot checkTestArgumentSplitting "#!/bin/zsh\nf() { local -a tag; tag=$(cmd); [[ -n ${tag[@]:0:4} ]]; }"
+prop_checkTestArgumentSplittingZshScalar7 = verify checkTestArgumentSplitting "#!/bin/zsh\nf() { local tag=x; }\nsource ./array.zsh\n[[ ${tag[@]} == x ]]"
+prop_checkTestArgumentSplittingZshScalar8 = verify checkTestArgumentSplitting "#!/bin/zsh\nf() { local tag=x; source ./array.zsh; [[ ${tag[@]} == x ]]; }"
+prop_checkTestArgumentSplittingZshScalar9 = verifyNot checkTestArgumentSplitting "#!/bin/zsh\nf() { local tag=$(cmd); if [[ -n $tag ]] && [[ $tag =~ [0-9] ]] && [[ ${tag[@]:0:4} == tags ]]; then :; fi; }"
+prop_checkTestArgumentSplittingZshScalar10 = verify checkTestArgumentSplitting "#!/bin/zsh\nf() { local tag=x; populate && [[ ${tag[@]} == x ]]; }"
+prop_checkTestArgumentSplittingZshScalar11 = verify checkTestArgumentSplitting "#!/bin/zsh\nf() { [[ ${tag[@]} == x ]]; local tag=x; }"
 -- builtin emulate also sets options
 prop_checkTestArgumentSplittingZshBuiltinEmulate = verifyNot checkTestArgumentSplitting "#!/bin/zsh\nf() {\nbuiltin emulate -L zsh -o extendedglob\n[[ -f $DIR/*[^~](#qNY1.,@) ]]\n}"
 checkTestArgumentSplitting :: Parameters -> Token -> Writer [TokenComment] ()
@@ -6039,9 +6144,13 @@ prop_checkUncheckedCdZshBeforeReturn2 = verifyNotTree checkUncheckedCdPushdPopd 
 prop_checkUncheckedCdZshBeforeReturn3 = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { if x; then cd \"$old\"; return 1; fi; work; }"
 prop_checkUncheckedCdZshBeforeReturn4 = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { if x; then cd \"$old\"; fi; work; }"
 prop_checkUncheckedCdBashBeforeReturn = verifyTree checkUncheckedCdPushdPopd "f() { if x; then cd \"$old\"; return; fi; work; }"
+prop_checkUncheckedCdZshBeforeReturnMaskedPipe = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { if x; then cd \"$old\" | cat; return; fi; work; }"
+prop_checkUncheckedCdZshBeforeReturnMaskedAsync = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { if x; then cd \"$old\" &\nreturn; fi; work; }"
+prop_checkUncheckedCdZshLaterBuiltinErrexit = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { setopt localoptions; cd /missing; work; builtin set -e; }\nf"
+prop_checkUncheckedCdZshEarlierBuiltinErrexit = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { setopt localoptions; builtin set -e; cd /missing; work; }\nf"
 
 checkUncheckedCdPushdPopd params root =
-    if hasErrexit params then
+    if shellType params /= Zsh && hasErrexit params then
         []
     else execWriter $ doAnalysis checkElement root
   where
@@ -6051,7 +6160,7 @@ checkUncheckedCdPushdPopd params root =
             && not (name `elem` ["pushd", "popd"] && ("n" `elem` map snd (getAllFlags t)))
             && not (isLastCommandInFunction t)
             && not (isCondition $ getPath (parentMap params) t)
-            && not (zshSetsLocallyAt params "errexit" t)
+            && not (zshCanSuppressOption params "errexit" (hasErrexitAt params t) t)
             && not (isBeforeZshReturn t) =
                 warnWithFix (getId t) 2164
                     ("Use '" ++ name ++ " ... || exit' or '" ++ name ++ " ... || return' in case " ++ name ++ " fails.")
@@ -6095,8 +6204,15 @@ checkUncheckedCdPushdPopd params root =
                 list:_ -> case dropWhile ((/= getId child) . getId) list of
                     [_, next] -> returnsStatus next
                     _ -> False
-                [] -> go (parent:rest)
+                [] | isStatusWrapper child parent -> go (parent:rest)
+                [] -> False
         go _ = False
+        isStatusWrapper child parent =
+            case parent of
+                T_Pipeline _ [] [command] -> getId child == getId command
+                T_Redirecting _ _ command -> getId child == getId command
+                T_Annotation _ _ command -> getId child == getId command
+                _ -> False
     isSafeDir t = case oversimplify t of
           [_, str] -> str `matches` regex
           _ -> False
@@ -8092,7 +8208,9 @@ checkExtraMaskedReturns params t =
     findMaskingNodes _ (T_HereDoc _ _ _ _ list) = findMaskedNodesInList list
     findMaskingNodes _ (T_HereString _ word) = findMaskedNodesInList [word]
     findMaskingNodes _ (T_NormalWord _ parts) = findMaskedNodesInList $ allButLastSimpleCommands parts
-    findMaskingNodes _ pipeline@(T_Pipeline _ _ cmds) | not (hasPipefailAt params pipeline) = findMaskedNodesInList $ allButLastSimpleCommands cmds
+    findMaskingNodes _ pipeline@(T_Pipeline _ _ cmds)
+        | not (zshCanSuppressOption params "pipefail" (hasPipefailAt params pipeline) pipeline) =
+            findMaskedNodesInList $ allButLastSimpleCommands cmds
     findMaskingNodes _ (T_ProcSub _ _ list) = findMaskedNodesInList list
     findMaskingNodes _ (T_SimpleCommand _ assigns (_:args)) = findMaskedNodesInList $ assigns ++ args
     findMaskingNodes _ (T_SimpleCommand _ assigns []) = findMaskedNodesInList $ allButLastSimpleCommands assigns

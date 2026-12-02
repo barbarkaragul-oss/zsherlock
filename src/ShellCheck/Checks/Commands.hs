@@ -444,6 +444,11 @@ prop_checkGrepSendsPipefailZsh1 = verifyNot checkGrepSendsPipefail "#!/bin/zsh\n
 prop_checkGrepSendsPipefailZsh2 = verify checkGrepSendsPipefail "#!/bin/zsh\nf() { setopt local_options pipe_fail; cmd1 | grep -q pattern; }"
 prop_checkGrepSendsPipefailZsh3 = verify checkGrepSendsPipefail "#!/bin/zsh\nf() { setopt local_options pipe_fail; g; }\ng() { cmd1 | grep -q pattern; }"
 prop_checkGrepSendsPipefailZsh4 = verifyNot checkGrepSendsPipefail "#!/bin/zsh\nf() { setopt local_options pipe_fail; g; }\ng() { emulate -L zsh; cmd1 | grep -q pattern; }"
+prop_checkGrepSendsPipefailZshLateEmulate = verify checkGrepSendsPipefail "#!/bin/zsh\nf() { setopt localoptions pipefail; g; }\ng() { producer | grep -q pattern; emulate -L zsh; }\nf"
+prop_checkGrepSendsPipefailZshLeaked = verify checkGrepSendsPipefail "#!/bin/zsh\nf() { setopt localoptions pipefail; unsetopt localoptions; }\nf\nproducer | grep -q pattern"
+prop_checkGrepSendsPipefailZshNested = verify checkGrepSendsPipefail "#!/bin/zsh\nf() { setopt localoptions; g() { setopt pipefail; }; }\nf; g\nproducer | grep -q pattern"
+prop_checkGrepSendsPipefailZshPosixBuiltin = verify checkGrepSendsPipefail "#!/bin/zsh\nsetopt posixbuiltins\ncommand setopt pipefail\nproducer | grep -q pattern"
+prop_checkGrepSendsPipefailZshExternalSetopt = verifyNot checkGrepSendsPipefail "#!/bin/zsh\ncommand setopt pipefail\nproducer | grep -q pattern"
 
 checkGrepSendsPipefail = CommandCheck (Basename "grep") checkGrepSendsPipefailImpl
 
