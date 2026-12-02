@@ -792,7 +792,7 @@ verifyFiles files =
 -- zsherlock's own version. The "version:" line keeps the version of ShellCheck that
 -- this is built on, and stays the second line as in ShellCheck, because editor plugins
 -- read it to decide which ShellCheck features they can use.
-zsherlockVersion = "0.2.1"
+zsherlockVersion = "0.3.0"
 
 printVersion = do
     putStrLn $ "zsherlock " ++ zsherlockVersion ++ " - shell script analysis tool with zsh support"
