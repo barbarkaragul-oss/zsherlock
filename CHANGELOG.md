@@ -5,10 +5,11 @@ without seeing each other's labels). bash and sh output is the same as before.
 
 ### Fixed
 - zsh: an option that a function turns on after `setopt local_options` or
-  `emulate -L` holds only in that function. errexit, pipefail and allexport
+  `emulate -L` holds only in that function and in the functions of the file
+  that it calls (unless they run `emulate`). errexit, pipefail and allexport
   set there no longer count for the whole file: SC2337 (grep -q under
-  pipefail) and SC2251 are no longer given outside the function, and SC2164,
-  SC2103 and SC2034 are no longer kept back outside it
+  pipefail) and SC2251 are no longer given elsewhere, and SC2164, SC2103 and
+  SC2034 are no longer kept back elsewhere
 - zsh: `builtin emulate` and `builtin setopt` change the options like
   `emulate` and `setopt` do, as in `builtin emulate -L zsh -o extendedglob`.
   `command setopt` no longer counts: zsh looks for an external command there

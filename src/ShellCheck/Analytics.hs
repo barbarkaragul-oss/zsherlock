@@ -6025,6 +6025,7 @@ prop_checkUncheckedCdInFunctionZsh2 = verifyNotTree checkUncheckedCdPushdPopd "#
 prop_checkUncheckedCdInFunctionZsh3 = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\n() { cd /abc } || exit"
 prop_checkUncheckedCdZshLocalErrexit1 = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { setopt localoptions errexit; cd /tmp; foo; }"
 prop_checkUncheckedCdZshLocalErrexit2 = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { setopt localoptions errexit; }\ncd /tmp\nfoo"
+prop_checkUncheckedCdZshLocalErrexit3 = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { setopt localoptions errexit; g; }\ng() { cd /tmp; foo; }"
 -- zsh: a cd right before a return or exit that passes its status on, as in
 -- a function's body, also in an if or a loop
 prop_checkUncheckedCdZshBeforeReturn1 = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() {\n  if ! git pull; then\n    warn\n    cd \"$old\"\n    return\n  fi\n  work\n}"

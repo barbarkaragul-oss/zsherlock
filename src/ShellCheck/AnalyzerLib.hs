@@ -121,9 +121,10 @@ data Parameters = Parameters {
     unsetsZshEquals :: Bool,
     -- Whether a zsh script makes unset parameters an error
     unsetsZshUnset :: Bool,
-    -- zsh: the option changes in each function, by its Id, that keeps its
-    -- options local with `setopt localoptions` or `emulate -L`. They hold
-    -- only inside that function.
+    -- zsh: errexit, pipefail and allexport turned on in each function, by
+    -- its Id, that keeps its options local with `setopt localoptions` or
+    -- `emulate -L`, and in the functions of the script that it calls. They
+    -- hold only while such a function runs.
     zshLocalOptionScopes :: Map.Map Id [ZshOptionChange],
     -- A linear (bad) analysis of data flow
     variableFlow       :: [StackData],
@@ -313,8 +314,7 @@ makeParameters spec = params
         unsetsZshEquals = shellType params == Zsh && ZshUnsetOption "equals" `elem` zshChanges,
         unsetsZshUnset = shellType params == Zsh && ZshUnsetOption "unset" `elem` zshChanges,
         zshLocalOptionScopes =
-            if shellType params /= Zsh then Map.empty
-            else Map.fromList . execWriter $ doAnalysis (tell . localOptionScope) root,
+            if shellType params /= Zsh then Map.empty else zshLocalOptionScopesOf root,
         shellTypeSpecified = isJust (asShellType spec) || isJust (asFallbackShell spec),
         idMap = getTokenMap root,
         parentMap = getParentTree root,
@@ -358,11 +358,6 @@ makeParameters spec = params
     -- there: checks ask about it per token, with hasErrexitAt and the like.
     zshSetsOutsideLocalScopes option = ZshSetOption option `elem`
         (zshScriptOptionChanges root ++ zshOptionsOutsideLocalScopes root)
-    localOptionScope t =
-        case t of
-            T_Function id _ _ _ body | zshKeepsOptionsLocal body -> [(id, zshOptionsInCommands body)]
-            T_AnonymousFunction id _ body | zshKeepsOptionsLocal body -> [(id, zshOptionsInCommands body)]
-            _ -> []
     -- A local glob change should not suppress warnings elsewhere. Use the
     -- stream that tracks persistent changes and the active option letters.
     zshDisablesGlob = ZshUnsetOption "glob" `elem` zshOptionChanges root
@@ -646,8 +641,52 @@ zshOptionsOutsideLocalScopes root = go root
             T_AnonymousFunction _ _ body | zshKeepsOptionsLocal body -> []
             OuterToken _ inner -> zshCommandOptionChanges t ++ concatMap go (foldr (:) [] inner)
 
+-- zsh: the functions that keep their options local and turn errexit,
+-- pipefail or allexport on, with those changes, and the functions of the
+-- script that they call, which run with the same options, as in
+-- `f() { setopt localoptions pipefail; g; }; g() { cmd | grep -q x; }`.
+-- A called function that runs emulate starts from that mode's options, so it
+-- is left out, and so are the functions that only it calls.
+zshLocalOptionScopesOf :: Token -> Map.Map Id [ZshOptionChange]
+zshLocalOptionScopesOf root =
+    Map.fromListWith (++) $ concat
+        [(id, changes) : [(called, changes) | called <- reached body] | (id, body, changes) <- scopes]
+  where
+    scopes = [(id, body, changes) | (id, body) <- execWriter (doAnalysis (tell . localScope) root),
+                                    let changes = filter checked (zshOptionsInCommands body),
+                                    not (null changes)]
+    localScope t =
+        case t of
+            T_Function id _ _ _ body | zshKeepsOptionsLocal body -> [(id, body)]
+            T_AnonymousFunction id _ body | zshKeepsOptionsLocal body -> [(id, body)]
+            _ -> []
+    -- The options that checks ask about at a token, with hasErrexitAt and the like
+    checked change = change `elem` map ZshSetOption ["errexit", "pipefail", "allexport"]
+    -- The functions of the script by name, but not the ones that run emulate
+    functions = Map.fromListWith (++) . execWriter $ doAnalysis (tell . function) root
+    function t =
+        case t of
+            T_Function id _ _ name body | not (runsEmulate body) -> [(name, [(id, calls body)])]
+            _ -> []
+    runsEmulate body = any isEmulate . concatMap zshCommandOptionChanges $ zshUnconditionalCommands body
+    isEmulate change =
+        case change of
+            ZshEmulate _ -> True
+            _ -> False
+    calls body = Set.toList . Set.fromList . execWriter $ doAnalysis (tell . maybeToList . getCommandName) body
+    -- The Ids of the functions that a body calls, directly or through others
+    reached body = go Set.empty (calls body)
+      where
+        go _ [] = []
+        go seen (name:rest)
+            | name `Set.member` seen = go seen rest
+            | otherwise =
+                let found = Map.findWithDefault [] name functions
+                in map fst found ++ go (Set.insert name seen) (concatMap snd found ++ rest)
+
 -- zsh: whether a function around the token keeps its options local and
--- turns this option on, as in `f() { setopt localoptions errexit; cd x; }`
+-- turns this option on, or is called from such a function, as in
+-- `f() { setopt localoptions errexit; cd x; }`
 zshSetsLocallyAt :: Parameters -> String -> Token -> Bool
 zshSetsLocallyAt params option t =
     not (Map.null scopes) && any setsHere (NE.toList $ getPath (parentMap params) t)
@@ -675,6 +714,22 @@ prop_zshLocalOptions2 =
     && hasPipefail (zshOptionsTest "f() { [[ -n $x ]] && setopt pipe_fail; }")
     && not (hasErrexit (zshOptionsTest "f() { emulate -LR zsh -o err_exit; }"))
     && not (hasErrexit (zshOptionsTest "f() { builtin emulate -L zsh; set -e; }"))
+-- A function called from one that keeps its options local runs with them,
+-- unless it runs emulate
+prop_zshLocalOptions3 =
+    hasPipefailAt params (named "inG") && hasErrexitAt params (named "inH")
+    && not (hasPipefailAt params (named "inK")) && not (hasPipefailAt params (named "inL"))
+    && not (hasPipefailAt params (named "outside")) && not (hasPipefail params)
+  where
+    params = zshOptionsTest $ unlines [
+        "f() { setopt localoptions pipefail errexit; g; }",
+        "g() { inG; h; }",
+        "h() { inH; g; }",
+        "k() { emulate -L zsh; inK; l; }",
+        "l() { inL; }",
+        "f2() { setopt localoptions pipefail; k; }",
+        "outside"]
+    named name = head [t | t <- Map.elems (idMap params), getCommandName t == Just name]
 
 prop_zshGeneralOptions1 = hasAllexport params && hasErrexit params && hasPipefail params
   where params = zshOptionsTest "setopt ALL_EXPORT ERR_EXIT PIPE_FAIL"

@@ -442,6 +442,8 @@ prop_checkGrepSendsPipefailN10 = verifyNot checkGrepSendsPipefail "set -o pipefa
 -- zsh: pipefail set in a function that keeps its options local holds only there
 prop_checkGrepSendsPipefailZsh1 = verifyNot checkGrepSendsPipefail "#!/bin/zsh\nf() { setopt local_options pipe_fail; }\ncmd1 | grep -q pattern"
 prop_checkGrepSendsPipefailZsh2 = verify checkGrepSendsPipefail "#!/bin/zsh\nf() { setopt local_options pipe_fail; cmd1 | grep -q pattern; }"
+prop_checkGrepSendsPipefailZsh3 = verify checkGrepSendsPipefail "#!/bin/zsh\nf() { setopt local_options pipe_fail; g; }\ng() { cmd1 | grep -q pattern; }"
+prop_checkGrepSendsPipefailZsh4 = verifyNot checkGrepSendsPipefail "#!/bin/zsh\nf() { setopt local_options pipe_fail; g; }\ng() { emulate -L zsh; cmd1 | grep -q pattern; }"
 
 checkGrepSendsPipefail = CommandCheck (Basename "grep") checkGrepSendsPipefailImpl
 
