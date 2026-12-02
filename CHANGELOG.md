@@ -1,8 +1,8 @@
 ## Unreleased
-Far fewer false alarms in zsh code, the first step towards v1.0. The rules
-came from three waves: what was known from the old corpora (written before
-anyone had read the new one), then half A of a new corpus, then what was left
-in all of these. bash and sh output is the same as before on all 9,221 files.
+Far fewer false alarms in zsh code, and far less memory for all shells: the
+first two steps towards v1.0. The rules against false alarms came from three
+waves: what was known from the old corpora (written before anyone had read the
+new one), then half A of a new corpus, then what was left in all of these. bash and sh output is the same as before on all 9,221 files.
 Written and reviewed by Claude and Codex, with the maintainer's approval at
 each step.
 
@@ -23,13 +23,29 @@ rule without reading them, and split into halves A and B:
 - adios-404's findings: 40 of 46, as before. Of the 164 warnings that they marked
   as false alarms on their own corpus, 146 are no longer given (97 with v0.2.1), and
   all 11 that they marked as bugs still are
-- zsh's own tests: of the 2,876 chunks that zsh 5.9 accepts, 2,853 get no syntax
-  error (2,845 with v0.2.1)
-- zsh files take 4% to 8% more time than with v0.2.1, and the heaviest one (zinit)
-  takes 2.1 GB of memory instead of 1.7 GB, which is next
+- zsh's own tests: of the 2,876 chunks that zsh 5.9 accepts, 2,864 get no syntax
+  error (2,845 with v0.2.1). The other 12 fail when they run, and the tests check
+  that, but for two that adios-404 has fixed for ShellCheck, which we'll take
+
+Less memory and time, for all shells, with the same output on all 9,221 bash
+and sh files:
+- Peak memory: zinit.zsh 218 MB (1,625 MB with v0.2.1), p10k.zsh 452 MB (1,374 MB),
+  acme.sh as bash 631 MB (4,943 MB before). nvm.sh with every optional check takes 413 MB;
+  it ran out of 7.5 GB before
+- Time: 11% less than v0.2.1 on the main zsh corpus and 31% less on the other
+  projects; bash and sh 42% less than ShellCheck `29055e4`
 
 ### Changed
-All of this is for zsh only:
+- The data flow analysis joins the states of the flows that reach a point only
+  for the variables that checks ask about, keeps the range of nodes of each
+  token, and updates its sets of dependencies strictly. Written by Claude,
+  reviewed by Codex
+
+All of the rest is for zsh only:
+- zsh's own syntax: a `!` with no command after it, as in `: && !`; here-document
+  end words quoted with `$'..'`; `[</dev/null ]`; and zsh 5.10's `${ cmd }` and
+  `${| REPLY=x }`, for which SC2127 warns that zsh 5.9 doesn't have them. Written
+  by Claude and Codex
 - SC2034 knows names that are passed on: in completion specs and actions, guards
   of `_regex_arguments`, arrays of options, `${a:|b}`, `typeset -T`, arithmetic
   without `$`, code that's kept in quotes for later, globals of files that are read
