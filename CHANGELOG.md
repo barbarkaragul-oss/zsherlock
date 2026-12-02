@@ -6,30 +6,40 @@ without seeing each other's labels). bash and sh output is the same as before.
 ### Fixed
 - zsh: an option that a function turns on after `setopt local_options` or
   `emulate -L` holds only in that function and in the functions of the file
-  that it calls (unless they run `emulate`). errexit, pipefail and allexport
-  set there no longer count for the whole file: SC2337 (grep -q under
-  pipefail) and SC2251 are no longer given elsewhere, and SC2164, SC2103 and
-  SC2034 are no longer kept back elsewhere
+  that it calls (unless they start with `emulate`). errexit, pipefail and
+  allexport set there no longer count for the whole file: SC2337 (grep -q
+  under pipefail) and SC2251 are no longer given elsewhere, and SC2164,
+  SC2103 and SC2034 are no longer kept back elsewhere. Where the function can
+  let them out, with an `unsetopt local_options` after them or a `return`
+  before a late `setopt local_options`, and in a function defined inside it,
+  they still count for the whole file
 - zsh: `builtin emulate` and `builtin setopt` change the options like
   `emulate` and `setopt` do, as in `builtin emulate -L zsh -o extendedglob`.
-  `command setopt` no longer counts: zsh looks for an external command there
+  `command setopt` counts only where POSIX_BUILTINS may be on: elsewhere zsh
+  looks for an external command. A newly recognized command like `builtin
+  set -e` keeps SC2164, SC2103, SC2312 or SC2034 back only after it ran
 - zsh: a `cd` right before `return` or `exit`, with no status or with `$?`, in
-  an `if` or a loop no longer gets SC2164: nothing runs in the wrong
-  directory, and the status is passed on, as ShellCheck already allows at the
-  end of a function
+  an `if` or a loop no longer gets SC2164 when its status is the one passed
+  on: alone, with redirections, or last in an `&&` or `||` list, but not in a
+  pipeline or in the background. Nothing runs in the wrong directory, as
+  ShellCheck already allows at the end of a function
 - zsh: a `case` that opens with `{` can end with `esac`, as zsh allows (SC1010)
 - zsh: `printf` reads the arguments of numeric conversions like `%d` as
-  arithmetic, so `printf '%d;%d' r g` uses `r` and `g` (SC2034)
-- zsh: an assignment to a variable declared with `integer` or `float`, or with
-  `typeset -i`, `-F` or `-E`, in the same function is arithmetic, so in
-  `n=a?1:2` the `?` is no glob (SC2125)
-- zsh: in `[[ ]]`, `${name[@]:0:4}` of a variable that the script only sets
-  as a string is that one string (SC2199)
+  arithmetic, so `printf '%d;%d' r g` uses `r` and `g` (SC2034), up to an
+  argument that can vanish or become several words, or a `%b` that can stop
+  the output. A `printf` function of the file is no builtin
+- zsh: an assignment to a variable declared before it on the same path with
+  `integer` or `float`, or with `typeset -i`, `-F` or `-E`, is arithmetic, so
+  in `n=a?1:2` the `?` is no glob (SC2125), unless an `unset`, `eval`,
+  `source` or a call of a function of the file comes in between
+- zsh: in `[[ ]]`, `${name[@]:0:4}` of a local that was just set to a string,
+  as in `local tag=$(cmd)`, is that one string (SC2199)
 - zsh: a global alias that starts with an operator, like `alias -g A2='| awk
   "{print \$2}"'`, is read as code, so its escaped `\$2` is no positional
   parameter (SC2142)
 - zsh: `DEFAULT_USER` is a setting that the agnoster and Powerlevel9k/10k
-  prompts read (SC2034)
+  prompts read, in a script that sets one of them up with `POWERLEVEL9K_*`
+  or `ZSH_THEME` (SC2034)
 
 ## zsherlock v0.3.0
 Far fewer false alarms in zsh code, and far less memory for all shells: the
