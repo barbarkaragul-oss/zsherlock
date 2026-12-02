@@ -6146,6 +6146,9 @@ prop_checkUncheckedCdZshBeforeReturn4 = verifyTree checkUncheckedCdPushdPopd "#!
 prop_checkUncheckedCdBashBeforeReturn = verifyTree checkUncheckedCdPushdPopd "f() { if x; then cd \"$old\"; return; fi; work; }"
 prop_checkUncheckedCdZshBeforeReturnMaskedPipe = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { if x; then cd \"$old\" | cat; return; fi; work; }"
 prop_checkUncheckedCdZshBeforeReturnMaskedAsync = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { if x; then cd \"$old\" &\nreturn; fi; work; }"
+prop_checkUncheckedCdZshBeforeReturnAndIf = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { if x; then [[ -d $d ]] && builtin pushd -q \"$d\" &>/dev/null; return $?; fi; work; }"
+prop_checkUncheckedCdZshBeforeReturnOrIf = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { if x; then use_old || cd \"$old\"; return; fi; work; }"
+prop_checkUncheckedCdZshBeforeReturnAndIfPipe = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { if x; then ready && cd \"$old\" | cat; return; fi; work; }"
 prop_checkUncheckedCdZshLaterBuiltinErrexit = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { setopt localoptions; cd /missing; work; builtin set -e; }\nf"
 prop_checkUncheckedCdZshEarlierBuiltinErrexit = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { setopt localoptions; builtin set -e; cd /missing; work; }\nf"
 
@@ -6207,11 +6210,16 @@ checkUncheckedCdPushdPopd params root =
                 [] | isStatusWrapper child parent -> go (parent:rest)
                 [] -> False
         go _ = False
+        -- Where the status of the cd is the status of the whole: alone in a
+        -- pipeline, with redirections, or last in an && or || list, as in
+        -- `[[ -d $d ]] && cd "$d"; return $?`
         isStatusWrapper child parent =
             case parent of
                 T_Pipeline _ [] [command] -> getId child == getId command
                 T_Redirecting _ _ command -> getId child == getId command
                 T_Annotation _ _ command -> getId child == getId command
+                T_AndIf _ _ right -> getId child == getId right
+                T_OrIf _ _ right -> getId child == getId right
                 _ -> False
     isSafeDir t = case oversimplify t of
           [_, str] -> str `matches` regex
