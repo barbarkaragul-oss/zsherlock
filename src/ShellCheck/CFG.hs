@@ -720,8 +720,14 @@ build t = do
                 linkRange totalRead result
               else return totalRead
 
-        T_DollarBraceCommandExpansion id _ body ->
-            sequentially body
+        T_DollarBraceCommandExpansion id expansion body
+            | expansion `elem` [ZshReply, ZshCapture] -> do
+                -- return ends this inline expansion. exit still belongs to
+                -- the enclosing shell, and ordinary writes aren't forked.
+                end@(Range endNode _) <- newNodeRange (CFSetExitCode id)
+                commands <- local (\c -> c { cfReturnTarget = Just endNode }) $ sequentially body
+                linkRange commands end
+            | otherwise -> sequentially body
 
         T_DoubleQuoted _ list -> sequentially list
 
