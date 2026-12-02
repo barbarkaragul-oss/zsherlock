@@ -1331,7 +1331,9 @@ isZshNumericAssignment params t name =
             Nothing -> False
 
 -- zsh: ${name[@]} of a name that the script only sets as a string is that
--- one string, as in local tag=$(cmd); [[ ${tag[@]:0:4} == tags ]]
+-- one string, as in local tag=$(cmd); [[ ${tag[@]:0:4} == tags ]]. Only
+-- assignments of a value count, not declarations like `local tag` or tests
+-- like [[ -n $tag ]].
 isZshScalarExpansion params word =
     shellType params == Zsh && not (null arrays) && all scalar arrays
   where
@@ -1340,7 +1342,8 @@ isZshScalarExpansion params word =
         case part of
             T_DollarBraced _ _ l ->
                 let name = getBracedReference (concat $ oversimplify l)
-                    types = [dataType | Assignment (_, _, assigned, dataType) <- variableFlow params, assigned == name]
+                    types = [dataType | Assignment (_, _, assigned, dataType) <- variableFlow params,
+                                        assigned == name, isTrueAssignmentSource dataType]
                 in isVariableName name && not (null types) && all isString types
             _ -> False
     isString (DataString _) = True
@@ -5856,6 +5859,9 @@ prop_checkTestArgumentSplittingZsh9 = verifyNot checkTestArgumentSplitting "#!/b
 prop_checkTestArgumentSplittingZshScalar1 = verifyNot checkTestArgumentSplitting "#!/bin/zsh\nf() { local tag=$(git describe); [[ ${tag[@]:0:4} == tags ]]; }"
 prop_checkTestArgumentSplittingZshScalar2 = verify checkTestArgumentSplitting "#!/bin/zsh\nf() { local tag=$(git describe); tag=(a b); [[ ${tag[@]:0:4} == tags ]]; }"
 prop_checkTestArgumentSplittingZshScalar3 = verify checkTestArgumentSplitting "#!/bin/zsh\n[[ ${list[@]:0:4} == tags ]]"
+prop_checkTestArgumentSplittingZshScalar4 = verify checkTestArgumentSplitting "#!/bin/zsh\n[[ -n \"${marks[@]}\" ]]"
+prop_checkTestArgumentSplittingZshScalar5 = verify checkTestArgumentSplitting "#!/bin/zsh\nf() { local reply; g; [[ ${reply[@]} == x ]]; }"
+prop_checkTestArgumentSplittingZshScalar6 = verifyNot checkTestArgumentSplitting "#!/bin/zsh\nf() { local -a tag; tag=$(cmd); [[ -n ${tag[@]:0:4} ]]; }"
 -- builtin emulate also sets options
 prop_checkTestArgumentSplittingZshBuiltinEmulate = verifyNot checkTestArgumentSplitting "#!/bin/zsh\nf() {\nbuiltin emulate -L zsh -o extendedglob\n[[ -f $DIR/*[^~](#qNY1.,@) ]]\n}"
 checkTestArgumentSplitting :: Parameters -> Token -> Writer [TokenComment] ()
