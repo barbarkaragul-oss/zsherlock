@@ -1,10 +1,11 @@
-## Unreleased
+## zsherlock v0.3.0
 Far fewer false alarms in zsh code, and far less memory for all shells: the
 first two steps towards v1.0. The rules against false alarms came from three
 waves: what was known from the old corpora (written before anyone had read the
-new one), then half A of a new corpus, then what was left in all of these. bash and sh output is the same as before on all 9,221 files.
-Written and reviewed by Claude and Codex, with the maintainer's approval at
-each step.
+new one), then half A of a new corpus, then what was left in all of these.
+bash and sh output is the same as before on all 9,221 files. Written by Claude
+and Codex, reviewed by each other and by Gemini Code Assist, with the
+maintainer's approval at each step.
 
 How much it helps, measured on 79 zsh projects that were chosen by a fixed
 rule without reading them, and split into halves A and B:
