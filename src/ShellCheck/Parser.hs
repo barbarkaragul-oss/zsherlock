@@ -1324,12 +1324,17 @@ readAssignmentValue = readNormalishWordWith False "" ["do", "done", "then", "fi"
 -- escaped or closes a { earlier in the same word: `echo a{b}`, `echo {}`
 -- and `echo }x` are literal. A word that's only } closes a group too, so
 -- `}}` closes two. The value of an assignment keeps its }.
-readZshWordParts splitBrace end = parts True 0
+readZshWordParts splitBrace end = do
+    noFork <- inZshNoForkBody
+    parts noFork True 0
   where
-    parts isFirst depth = do
-        when (splitBrace && depth == 0) $ do
-            notFollowedBy2 readZshClosingBrace
-            when isFirst . notFollowedBy2 $ char '}' >> readZshClosingBrace
+    parts noFork isFirst depth = do
+        when (depth == 0) $
+            if noFork
+            then notFollowedBy2 $ char '}'
+            else when splitBrace $ do
+                notFollowedBy2 readZshClosingBrace
+                when isFirst . notFollowedBy2 $ char '}' >> readZshClosingBrace
         next <- optionMaybe . lookAhead $ oneOf "{}"
         part <- if isFirst
                 then readZshEqualsProcSub <|> readNormalWordPart end
@@ -1339,7 +1344,7 @@ readZshWordParts splitBrace end = parts True 0
                 (Just '{', T_Literal _ "{") -> depth + 1
                 (Just '}', T_Literal _ "}") -> max 0 (depth - 1)
                 _ -> depth
-        rest <- parts False depth' <|> return []
+        rest <- parts noFork False depth' <|> return []
         return (part : rest)
 
 -- zsh: a word starting with =(cmd) becomes the name of a temporary file
@@ -1496,7 +1501,7 @@ isInDoubleQuotes = do
     quotingContexts = [
         "double quoted string", "here document",
         "command expansion", "backtick expansion", "process substitution",
-        "=(..) process substitution", "ksh-style ${ ..; } command expansion"
+        "=(..) process substitution", "ksh-style ${ ..; } command expansion", zshCommandExpansionContext
         ]
 
 -- zsh: like readDollarBracedPart, but braces in the contents must be
@@ -2105,16 +2110,55 @@ readAmbiguous prefix expected alternative warner = do
 prop_readDollarBraceCommandExpansion1 = isOk readDollarBraceCommandExpansion "${ ls; }"
 prop_readDollarBraceCommandExpansion2 = isOk readDollarBraceCommandExpansion "${\nls\n}"
 prop_readDollarBraceCommandExpansion3 = isOk readDollarBraceCommandExpansion "${|  REPLY=42; }"
-readDollarBraceCommandExpansion = called "ksh-style ${ ..; } command expansion" $ do
-    start <- startSpan
-    c <- try $ do
-            string "${"
-            char '|' <|> whitespace
-    allspacing
-    term <- readTerm
-    char '}' <|> fail "Expected } to end the ksh-style ${ ..; } command expansion"
-    id <- endSpan start
-    return $ T_DollarBraceCommandExpansion id (if c == '|' then Piped else Unpiped) term
+prop_readZshNoForkGlobSuffix = isOk readScript
+    "#!/bin/zsh\n(\n  setopt globsubst\n  purr ${| REPLY=f? }*\n)"
+prop_readZshNoForkEmulate = isOk readScript
+    "#!/bin/zsh\n() {\n  emulate -L ksh\n  purl ${ echo $'one\\n\\n' }\n  purr \"${ echo $'two\\n\\n' }\"\n}"
+prop_readZshNoForkNestedReturn = isOk readScript
+    "#!/bin/zsh\nouter=${| REPLY=${| return 7}}\n"
+prop_readZshNoForkHereString = isOk readScript
+    "#!/bin/zsh\n<<<\"${ purr $'stdout as a here string' }\""
+prop_readZshNoForkPrivate = isOk readScript
+    "#!/bin/zsh\n() {\n  local q=outer\n  print ${|\n    private q=nofork\n    REPLY=${| REPLY=$q}\n  }\n}\n"
+prop_readBashNoForkZshTerminator = isNotOk readScript
+    "#!/bin/bash\nouter=${| REPLY=${| return 7}}\n"
+prop_readBashNoForkTerminated = isOk readScript
+    "#!/bin/bash\nouter=${| REPLY=${| return 7; }; }\n"
+prop_readZshNoForkNestedSubshell = not $ isNotOk readScript
+    "#!/bin/zsh\nprint \"${ (x=value}); print literal }\""
+
+zshCommandExpansionContext = "zsh command expansion"
+
+-- A closing brace can touch the final word or assignment in an expansion
+-- and can itself be followed by the enclosing word's suffix or delimiter.
+inZshNoForkBody = do
+    contexts <- getCurrentContexts
+    return $ case [name | ContextName _ name <- contexts, name `elem` boundaries] of
+        name:_ -> name == zshCommandExpansionContext
+        _ -> False
+  where
+    boundaries =
+        [zshCommandExpansionContext, "ksh-style ${ ..; } command expansion",
+         "explicit subshell", "brace group", "command expansion", "backtick expansion",
+         "process substitution", "=(..) process substitution", "double quoted string",
+         "here document", "test expression"]
+
+readDollarBraceCommandExpansion = do
+    zsh <- isZsh
+    called (if zsh then zshCommandExpansionContext else "ksh-style ${ ..; } command expansion") $ do
+        start <- startSpan
+        c <- try $ do
+                string "${"
+                char '|' <|> whitespace
+        allspacing
+        term <- readTerm
+        char '}' <|> fail (if zsh then "Expected } to end the zsh command expansion."
+                                  else "Expected } to end the ksh-style ${ ..; } command expansion.")
+        id <- endSpan start
+        let expansion
+                | zsh = if c == '|' then ZshReply else ZshCapture
+                | otherwise = if c == '|' then Piped else Unpiped
+        return $ T_DollarBraceCommandExpansion id expansion term
 
 prop_readDollarBraced1 = isOk readDollarBraced "${foo//bar/baz}"
 prop_readDollarBraced2 = isOk readDollarBraced "${foo/'{cow}'}"
@@ -2455,6 +2499,16 @@ prop_readHereDoc20 = isWarning readScript "cat << foo\n  foo\n()\nfoo\n"
 prop_readHereDoc21 = isOk readScript "# shellcheck disable=SC1039\ncat << foo\n  foo\n()\nfoo\n"
 prop_readHereDoc22 = isWarning readScript "cat << foo\r\ncow\r\nfoo\r\n"
 prop_readHereDoc23 = isNotOk readScript "cat << foo \r\ncow\r\nfoo\r\n"
+prop_readZshHereDocMixedDelimiter = isOk readScript $ unlines
+    ["#!/bin/zsh", "cat <<-$'$HERE '`$(THERE) `'$((AND)) '\"\\EVERYWHERE\" #",
+     "\t$body", "\t$HERE `$(THERE) `$((AND)) \\EVERYWHERE"]
+prop_readZshHereDocAnsiDelimiter = isOk readScript $ unlines
+    ["#!/bin/zsh", "cat <<-$'\\x45\\x4e\\x44\\t\\x44\\x4f\\x43'",
+     "\t$body", "\tEND\tDOC"]
+prop_readZshHereDocQuotedBody = isOk readScript $ unlines
+    ["#!/bin/zsh", "cat <<$'\\x45OF'", "`literal", "EOF"]
+prop_readZshHereDocPreservesExpansionText = isOk readScript $ unlines
+    ["#!/bin/zsh", "cat <<'start'\"$(echo hi)\"", "`literal", "start$(echo hi)"]
 readHereDoc = called "here document" $ do
     pos <- getPosition
     try $ string "<<"
@@ -2465,7 +2519,8 @@ readHereDoc = called "here document" $ do
         let message = "Shells are space sensitive. Use '< <(cmd)', not '<<" ++ sp ++ "(cmd)'."
         parseProblemAt pos ErrorC 1038 message
     start <- startSpan
-    (quoted, endToken) <- readToken
+    zsh <- isZsh
+    (quoted, endToken) <- if zsh then readZshHereToken else readToken
     hid <- endSpan start
 
     -- add empty tokens for now, read the rest in readPendingHereDocs
@@ -2486,6 +2541,44 @@ readHereDoc = called "here document" $ do
         -- A here doc actually works with \r\n because the \r becomes part of the token
         crstr <- (carriageReturn >> (return $ str ++ "\r")) <|> return str
         return $ unquote crstr
+
+-- Quote removal on a zsh here-document delimiter. Parameter, arithmetic and
+-- command syntax stays literal, including the spelling of its inner quotes.
+readZshHereToken = do
+    parts <- many1 $ ansiPart <|> singlePart <|> doublePart <|> unquotedPart
+    cr <- option "" $ carriageReturn >> return "\r"
+    return (if any ((== Quoted) . fst) parts then Quoted else Unquoted, concatMap snd parts ++ cr)
+  where
+    ansiPart = do
+        token <- inSeparateContext readDollarSingleQuote
+        return (Quoted, getLiteralStringDef "" token)
+    singlePart = do
+        T_SingleQuoted _ text <- inSeparateContext readSingleQuoted
+        return (Quoted, text)
+    doublePart = inSeparateContext $ do
+        doubleQuote
+        pieces <- many $ do
+            (token, raw) <- withRaw doubleQuotedPart
+            return $ case token of
+                T_Literal _ text -> text
+                _ -> raw
+        doubleQuote
+        return (Quoted, concat pieces)
+    unquotedPart = do
+        (token, raw) <- withRaw (readNormalWordPart "")
+        return $ case token of
+            T_Literal _ text ->
+                let quoted = if '\\' `elem` stripContinuations raw then Quoted else Unquoted
+                in (quoted, text)
+            _ -> (Unquoted, raw)
+    stripContinuations ('\\':'\n':rest) = stripContinuations rest
+    stripContinuations ('\\':c:rest) = '\\':c:stripContinuations rest
+    stripContinuations (c:rest) = c:stripContinuations rest
+    stripContinuations [] = []
+    withRaw parser = do
+        (token, end) <- inSeparateContext $ lookAhead $ (,) <$> parser <*> getPosition
+        source <- anyChar `reluctantlyTill` (getPosition >>= guard . (== end))
+        return (token, source)
 
 readPendingHereDocs = do
     docs <- popPendingHereDocs
@@ -3032,6 +3125,11 @@ prop_readPipeline2 = isWarning readPipeline "!cat /etc/issue | grep -i ubuntu"
 prop_readPipeline3 = isOk readPipeline "for f; do :; done|cat"
 prop_readPipeline4 = isOk readPipeline "! ! true"
 prop_readPipeline5 = isOk readPipeline "true | ! true"
+prop_readZshLoneBang1 = isOk readScript "#!/bin/zsh\nfn() { : && ! ; : }"
+prop_readZshLoneBang2 = isOk readScript "#!/bin/zsh\nif true; then\n  : && !\n  :\nfi"
+prop_readZshLoneBang3 = isOk readScript "#!/bin/zsh\nfn() { ! {!} && ! (!) || ! {!} }"
+prop_readZshLoneBang4 = isOk readScript "#!/bin/zsh\n! ! true\n! cat x | grep y"
+prop_readLoneBangBash = not $ isOk readScript "#!/bin/bash\n: && !\n:"
 readPipeline = do
     unexpecting "keyword/token" readKeyword
     readBanged readPipeSequence
@@ -3039,9 +3137,25 @@ readPipeline = do
 readBanged parser = do
     pos <- getPosition
     (T_Bang id) <- g_Bang
-    next <- readBanged parser
+    alone <- isFollowedBy zshLoneBangEnd
+    next <- if alone then emptyCommand <* spacing else readBanged parser
     return $ T_Banged id next
  <|> parser
+  where
+    -- An empty command, like that of a lone redirection
+    emptyCommand = do
+        start <- startSpan
+        cid <- endSpan start
+        rid <- endSpan start
+        pid <- endSpan start
+        return $ T_Pipeline pid [] [T_Redirecting rid [] $ T_SimpleCommand cid [] []]
+
+-- zsh: what can follow a ! that has no command after it, as in `: && !`,
+-- `{!}` or `(!)`. zsh negates the status of the empty command.
+zshLoneBangEnd = do
+    zshOnly
+    spacing
+    void (oneOf ";\n)}") <|> void (try $ string "&&") <|> void (try $ string "||") <|> void (char '&') <|> eof
 
 prop_readAndOr = isOk readAndOr "grep -i lol foo || exit 1"
 prop_readAndOr1 = isOk readAndOr "# shellcheck disable=1\nfoo"
@@ -4164,10 +4278,21 @@ readZshPattern = do
         return $ T_NormalWord id [T_Literal literalId ""]
 
 prop_readConditionCommand = isOk readConditionCommand "[[ x ]] > foo 2>&1"
+prop_readZshEmptyRedirectedTest = isOk readScript "#!/bin/zsh\n[</dev/null ]"
+prop_readZshEmptyRedirectedTestAst =
+    case debugParse readScript "#!/bin/zsh\n[</dev/null ] >output" of
+        Right (T_Annotation _ _ (T_Script _ _ [T_Pipeline _ _
+            [T_Redirecting _ [T_FdRedirect _ _ (T_IoFile _ (T_Less _) _),
+                             T_FdRedirect _ _ (T_IoFile _ (T_Greater _) _)]
+                 (T_Condition _ SingleBracket SingleBracket (TC_Empty _ SingleBracket))]])) -> True
+        _ -> False
+prop_readBashEmptyRedirectedTest = not $ isOk readScript "#!/bin/bash\n[</dev/null ]"
+
 readConditionCommand = do
-    cmd <- readCondition
-    redirs <- many readIoRedirect
-    id <- getNextIdSpanningTokenList (cmd:redirs)
+    (cmd, inside) <- readZshEmptyRedirectedTest <|> ((\test -> (test, [])) <$> readCondition)
+    outside <- many readIoRedirect
+    id <- getNextIdSpanningTokenList (cmd:outside)
+    let redirs = inside ++ outside
 
     pos <- getPosition
     hasDashAo <- isFollowedBy $ do
@@ -4198,6 +4323,21 @@ readConditionCommand = do
     alt "and" = "&&"
     alt "-a" = "&&"
     alt _ = "|| or &&"
+
+-- A leading redirection can be adjacent to the [ command name. Redirections
+-- are applied to the command, leaving an empty test expression.
+readZshEmptyRedirectedTest = forgetOnFailure $ do
+    zshOnly
+    start <- startSpan
+    char '['
+    spacing
+    inside <- many1 readIoRedirect
+    emptyStart <- startSpan
+    emptyId <- endSpan emptyStart
+    char ']'
+    id <- endSpan start
+    spacing
+    return (T_Condition id SingleBracket SingleBracket (TC_Empty emptyId SingleBracket), inside)
 
 prop_readCompoundCommand = isOk readCompoundCommand "{ echo foo; }>/dev/null"
 readCompoundCommand = do
@@ -4374,7 +4514,8 @@ readAssignmentWordExt lenient = called "variable assignment" $ do
     rightPosStart <- getPosition
     hasRightSpace <- fmap (not . null) spacing
     rightPosEnd <- getPosition
-    isEndOfCommand <- fmap isJust $ optionMaybe (try . lookAhead $ (void (oneOf "\r\n;&|)") <|> eof))
+    isEndOfCommand <- fmap isJust $ optionMaybe . try . lookAhead $
+        void (oneOf "\r\n;&|)") <|> eof <|> (zshOnly >> (inZshNoForkBody >>= guard) >> void (char '}'))
 
     if hasRightSpace || isEndOfCommand
       then do
@@ -4537,7 +4678,8 @@ g_Bang = do
     start <- startSpan
     char '!'
     id <- endSpan start
-    void spacing1 <|> do
+    alone <- isFollowedBy zshLoneBangEnd
+    unless alone $ void spacing1 <|> do
         pos <- getPosition
         parseProblemAt pos ErrorC 1035
             "You are missing a required space after the !."

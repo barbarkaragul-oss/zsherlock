@@ -570,7 +570,7 @@ checkWrongArithmeticAssignment params (T_SimpleCommand id [T_Assignment assignId
     isZshInteger = target `elem` zshIntegerParameters || fromMaybe False (do
         cfga <- cfgAnalysis params
         state <- CF.getIncomingState cfga assignId
-        variable <- Map.lookup target $ CF.variablesInScope state
+        variable <- CF.variableInScope state target
         let properties = CF.variableProperties variable
         return $ not (null properties) && all (\p -> S.member CFVPInteger p || S.member CFVPFloat p) properties)
     -- foo-bar is a name if there's no bar
@@ -1945,7 +1945,7 @@ checkNumberComparisons params (TC_Binary id typ op lhs rhs) = do
                 in fromMaybe False $ do
                     cfga <- cfgAnalysis params
                     state <- CF.getIncomingState cfga id
-                    value <- Map.lookup var $ CF.variablesInScope state
+                    value <- CF.variableInScope state var
                     return $ CF.numericalStatus (CF.variableValue value) >= CF.NumericalStatusMaybe
             _ ->
                 case oversimplify t of
@@ -3174,7 +3174,7 @@ checkSpacefulnessCfg' dirtyPass params token@(T_DollarBraced id _ list) =
     isClean = fromMaybe False $ do
         cfga <- cfgAnalysis params
         state <- CF.getIncomingState cfga id
-        value <- Map.lookup name $ CF.variablesInScope state
+        value <- CF.variableInScope state name
         return $ isCleanState value
 
     isCleanState state =
@@ -3305,7 +3305,7 @@ checkZshEmptyTestOperands params (T_Condition _ SingleBracket _ condition)
         guard $ isVariableName name
         cfga <- cfgAnalysis params
         state <- CF.getIncomingState cfga id
-        variable <- Map.lookup name $ CF.variablesInScope state
+        variable <- CF.variableInScope state name
         return $ CF.variableIsDefinitelyNonEmpty variable
 
     report part =
@@ -5658,10 +5658,11 @@ prop_checkUnsupported4 = verify checkUnsupported "#!/bin/ksh\ncase foo in bar) b
 prop_checkUnsupported5 = verifyNot checkUnsupported "#!/bin/bash\necho \"${ ls; }\""
 prop_checkUnsupportedZsh1 = verifyNot checkUnsupported "#!/bin/zsh\ncase foo in bar) baz ;| *) qux ;& esac"
 prop_checkUnsupportedZsh2 = verify checkUnsupported "#!/bin/zsh\necho \"${ ls; }\""
+prop_checkUnsupportedZsh3 = verifyCodes checkUnsupported [2127] "#!/bin/zsh\nx=${| REPLY=1 }"
 prop_checkUnsupported6 = verify checkUnsupported "#!/bin/ash\necho \"${ ls; }\""
 checkUnsupported params t =
     unless (null support || (shellType params `elem` support) || zshSupports) $
-        report name
+        if isZshNoFork then reportZsh else report name
  where
     (name, support) = shellSupport t
     -- zsh has ;& and spells ;;& as ;|
@@ -5669,6 +5670,11 @@ checkUnsupported params t =
         case t of
             T_CaseExpression {} -> True
             _ -> False
+    -- These are new in zsh 5.10, and zsh 5.9 still says "bad substitution"
+    isZshNoFork = case t of
+        T_DollarBraceCommandExpansion _ expansion _ -> expansion `elem` [ZshReply, ZshCapture]
+        _ -> False
+    reportZsh = warn (getId t) 2127 "${ ..; } and ${| ..; } need zsh 5.10 or newer. zsh 5.9 says 'bad substitution'."
     report s = err (getId t) 2127 $
         "To use " ++ s ++ ", specify #!/usr/bin/env " ++
             (intercalate " or " . map (map toLower . show) $ support)
@@ -7128,16 +7134,26 @@ prop_checkUselessBang9 = verifyNot checkUselessBang "set -e; while ! true; do tr
 prop_checkUselessBang10 = verify checkUselessBang "set -e\nshellcheck disable=SC0000\n! true\nrest"
 prop_checkUselessBangZsh = verify checkUselessBang "#!/bin/zsh\nset -e\n() { foo; ! true }"
 prop_checkUselessBangZsh2 = verify checkUselessBang "#!/bin/zsh\nset -e\nf() { foo; ! true; }"
+prop_checkUselessBangZshLone =
+    verify checkUselessBang script
+        && maybe False (all (isNothing . tcFix)) (runAndGetComments (runNodeAnalysis checkUselessBang) script)
+  where
+    script = "#!/bin/zsh\nset -e\n!\nprintf '%s\\n' continued\n"
 checkUselessBang params t = when (hasErrexit params) $ mapM_ check (getNonReturningCommands t)
   where
     check t =
         case t of
             T_Banged id cmd | not $ isCondition (getPath (parentMap params) t) ->
-                addComment $ makeCommentWithFix InfoC id 2251
+                if shellType params == Zsh && isEmptyCommand cmd
+                then info id 2251 "This lone ! skips errexit. Check its exit status if it matters."
+                else addComment $ makeCommentWithFix InfoC id 2251
                         "This ! is not on a condition and skips errexit. Use `&& exit 1` instead, or make sure $? is checked."
                         (fixWith [replaceStart id params 1 "", replaceEnd (getId cmd) params 0 " && exit 1"])
             T_Annotation _ _ t -> check t
             _ -> return ()
+
+    isEmptyCommand (T_Pipeline _ [] [T_Redirecting _ [] (T_SimpleCommand _ [] [])]) = True
+    isEmptyCommand _ = False
 
     -- Get all the subcommands that aren't likely to be the return value
     getNonReturningCommands :: Token -> [Token]
@@ -8109,6 +8125,12 @@ prop_checkCommandIsUnreachable11 = verify checkCommandIsUnreachable "f() { case 
 prop_checkCommandIsUnreachable12 = verifyNot checkCommandIsUnreachable "f() { case x in *) : ;;& foo) return;; *) :;; esac; echo x; }; f"
 prop_checkCommandIsUnreachableZsh1 = verify checkCommandIsUnreachable "#!/bin/zsh\nfoo() { bar; }; exit"
 prop_checkCommandIsUnreachableZsh2 = verifyNot checkCommandIsUnreachable "#!/bin/zsh\nfoo() { bar() { x; }; y; }; foo; exit"
+prop_checkCommandIsUnreachableZshCaptureReturn = verifyNot checkCommandIsUnreachable
+    "#!/bin/zsh\nf() { print \"${ return 7 }\"; print reached; }; f"
+prop_checkCommandIsUnreachableZshNestedReturn = verifyNot checkCommandIsUnreachable
+    "#!/bin/zsh\nf() { local outer=${| REPLY=${| return 7}}; print reached; }; f"
+prop_checkCommandIsUnreachableZshCaptureExit = verify checkCommandIsUnreachable
+    "#!/bin/zsh\nvalue=${ exit 7 }; print unreachable"
 prop_checkCommandIsUnreachableZshOverride = verifyNot checkCommandIsUnreachable
     "#!/bin/zsh\ntail() { x; }; source lib.zsh; exit"
 prop_checkCommandIsUnreachableZshSpec = verifyNot checkCommandIsUnreachable

@@ -31,7 +31,7 @@ the change that moves a number. Run times are reported but not compared.
 Absolute times on one machine move with its load, so speed is judged side by
 side: `speed.py` checks each file in its own process, as `scan.sh` does, and
 the two builds take turns file by file. Only the ratios are meaningful. The
-speed stage runs outside Docker, and the heaviest zsh files need about 2 GB
+speed stage runs outside Docker, and the heaviest zsh files need about 500 MB
 of memory.
 
 Not measured by `run.sh`: how often a warning is right. That is judged by hand on

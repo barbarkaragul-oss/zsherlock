@@ -49,7 +49,9 @@ module ShellCheck.CFGAnalysis (
     analyzeControlFlow
     ,CFGParameters (..)
     ,CFGAnalysis (..)
-    ,ProgramState (..)
+    ,ProgramState (exitCodes, stateIsReachable)
+    ,variableInScope
+    ,variablesInScope
     ,VariableState (..)
     ,VariableValue (..)
     ,VariableProperties
@@ -114,26 +116,70 @@ data CFGAnalysis = CFGAnalysis {
 
 -- The program state we expose externally
 data ProgramState = ProgramState {
-    -- internalState :: InternalState, -- For debugging
-    variablesInScope :: M.Map String VariableState,
+    -- The data flows that reach this point. What they say about a variable is
+    -- only joined when it's asked for: doing it for all variables at all nodes
+    -- took most of the memory, and checks only ask about a few of them.
+    reachingFlows :: [FlowState],
     exitCodes :: S.Set Id,
     stateIsReachable :: Bool
-} deriving (Show, Eq, Generic, NFData)
+}
 
-internalToExternal :: InternalState -> ProgramState
-internalToExternal s =
+-- The state of one data flow, and what the flow depends on
+data FlowState = FlowState {
+    flowDependencies :: InternalState,
+    flowState :: InternalState
+}
+
+instance Show ProgramState where
+    show s = "ProgramState {variablesInScope = " ++ show (variablesInScope s) ++ ", exitCodes = "
+        ++ show (exitCodes s) ++ ", stateIsReachable = " ++ show (stateIsReachable s) ++ "}"
+
+flowsToExternal :: [FlowState] -> ProgramState
+flowsToExternal flows =
     ProgramState {
-        -- Checks must not depend on the literal value, and none reads it. It used to be
-        -- censored here, but that rebuilt the whole map of variables for every node,
-        -- while the union below shares structure with the internal state. Library users
-        -- and debug dumps now see the literal values.
-        variablesInScope = flatVars,
-        -- internalState = s, -- For debugging
-        exitCodes = fromMaybe S.empty $ sExitCodes s,
-        stateIsReachable = fromMaybe True $ sIsReachable s
+        reachingFlows = flows,
+        exitCodes = fromMaybe S.empty $ joinFlows S.union S.empty sExitCodes flows,
+        stateIsReachable = fromMaybe True $ foldl1 (liftM2 (&&)) $ map (flowPart sIsReachable) flows
     }
+
+-- The state of a variable at this point, if it's known.
+-- Checks must not depend on the literal value.
+variableInScope :: ProgramState -> String -> Maybe VariableState
+variableInScope s name = msum $ map find [sPrefixValues, sLocalValues, sGlobalValues]
   where
-    flatVars = M.unions $ map mapStorage [sPrefixValues s, sLocalValues s, sGlobalValues s]
+    find scope = joinFlows mergeVariableState unknownVariableState (vmLookup name . scope) $ reachingFlows s
+
+-- All known variables. This is slow, and for debugging.
+variablesInScope :: ProgramState -> M.Map String VariableState
+variablesInScope s = M.mapMaybe (variableInScope s) $ M.fromSet id names
+  where
+    names = S.unions [ M.keysSet . mapStorage $ scope state
+                     | flow <- reachingFlows s, state <- [flowDependencies flow, flowState flow]
+                     , scope <- [sPrefixValues, sLocalValues, sGlobalValues] ]
+
+-- A part of a flow's state, or else of what the flow depends on
+flowPart :: (InternalState -> Maybe v) -> FlowState -> Maybe v
+flowPart get flow = get (flowState flow) `mplus` get (flowDependencies flow)
+
+-- Join a part of the states of data flows, the way mergeState joins whole states
+joinFlows :: (v -> v -> v) -> v -> (InternalState -> Maybe v) -> [FlowState] -> Maybe v
+joinFlows merger def get flows =
+    case map (\flow -> (flowPart sIsReachable flow, flowPart get flow)) flows of
+        [] -> Nothing
+        (first:rest) -> snd $ foldl' join first rest
+  where
+    join (reachable1, value1) (reachable2, value2) =
+        if reachable1 == Just False && reachable2 == Just False
+        then (Just False, Nothing)
+        else
+            let
+                reachable = liftM2 (&&) reachable1 reachable2
+                value = joinValues value1 value2
+            in
+                reachable `seq` value `seq` (reachable, value)
+
+    joinValues Nothing Nothing = Nothing
+    joinValues a b = Just $! merger (fromMaybe def a) (fromMaybe def b)
 
 -- Conveniently get the state before a token id
 getIncomingState :: CFGAnalysis -> Id -> Maybe ProgramState
@@ -158,13 +204,13 @@ doesPostDominate analysis target base = fromMaybe False $ do
 -- See if any execution path results in the variable containing a state
 variableMayHaveState :: ProgramState -> String -> CFVariableProp -> Maybe Bool
 variableMayHaveState state var property = do
-    value <- M.lookup var $ variablesInScope state
+    value <- variableInScope state var
     return $ any (S.member property) $ variableProperties value
 
 -- See if every execution path results in the variable containing a state
 variableMustHaveState :: ProgramState -> String -> CFVariableProp -> Maybe Bool
 variableMustHaveState state var property = do
-    value <- M.lookup var $ variablesInScope state
+    value <- variableInScope state var
     return $ all (S.member property) $ variableProperties value
 
 -- See if any execution path declares the variable an integer (declare -i).
@@ -178,7 +224,7 @@ variableMustBeDeclaredReadonly state var = variableMustHaveState state var CFVPR
 
 -- See if any execution path suggests the variable may contain an integer value
 variableMayBeAssignedInteger state var = do
-    value <- M.lookup var $ variablesInScope state
+    value <- variableInScope state var
     return $ (numericalStatus $ variableValue value) >= NumericalStatusMaybe
 
 -- Only scalar values are modeled. A numeric declaration supplies a value even
@@ -846,7 +892,8 @@ lookupStack' functionOnly get dep def ctx key = do
         -- Go up the stack until we find the value, and add
         -- a dependency on each state (including where it was found)
         res <- maybe (f rest) return (get (stackState s) key)
-        modifySTRef (dependencies s) $ S.insert $ dep key res
+        -- Strictly: a lazy set keeps every insertion until it's read
+        modifySTRef' (dependencies s) $ S.insert $ dep key res
         return res
 
 lookupStack = lookupStack' False
@@ -968,7 +1015,7 @@ wouldBeRecursive ctx node = f (cStack ctx)
             if entryPoint s == node
             then return True
             else f rest
-        modifySTRef (dependencies s) $ S.insert $ DepIsRecursive node res
+        modifySTRef' (dependencies s) $ S.insert $ DepIsRecursive node res
         return res
 
 -- The main DFA 'transfer' function, applying the effects of a node to the output state
@@ -1395,48 +1442,35 @@ analyzeControlFlow params t =
         -- Now round up all the states from all data flows
         -- (FIXME: this excludes functions that were defined in straggling functions)
         invocations <- readSTRef $ cInvocations ctx
-        invokedStates <- flattenByNode ctx $ groupByNode $ M.map addDeps invocations
+        let invokedStates = M.map toExternal $ groupByNode $ M.map addDeps invocations
 
         -- Fill in the map with unreachable states for anything we didn't get to
-        let baseStates = M.fromDistinctAscList $ map (\c -> (c, (unreachableState, unreachableState))) $ uncurry enumFromTo $ nodeRange $ cfGraph cfg
-        let allStates = M.union invokedStates baseStates
-
-        -- Convert to external states. This is lazy: checks only ask about some nodes,
-        -- and forcing every state of every node took a large share of the time and
-        -- memory in scripts with many variables.
-        let nodeToData = M.map (\(a,b) -> (internalToExternal a, internalToExternal b)) allStates
+        let unreachable = flowsToExternal [FlowState newInternalState unreachableState]
+        let baseStates = M.fromDistinctAscList $ map (\c -> (c, (unreachable, unreachable))) $ uncurry enumFromTo $ nodeRange $ cfGraph cfg
 
         return $ CFGAnalysis {
             graph = cfGraph cfg,
             tokenToRange = cfIdToRange cfg,
             tokenToNodes = cfIdToNodes cfg,
-            nodeToData = nodeToData,
+            nodeToData = M.union invokedStates baseStates,
             postDominators = cfPostDominators cfg
         }
 
 
     -- Include the dependencies in the state of each function, e.g. if it depends on `x=foo` then add that.
-    addDeps :: (S.Set StateDependency, M.Map Node (InternalState, InternalState)) -> M.Map Node (InternalState, InternalState)
-    addDeps (deps, m) = let base = depsToState deps in M.map (\(a,b) -> (base `patchState` a, base `patchState` b)) m
+    addDeps :: (S.Set StateDependency, M.Map Node (InternalState, InternalState)) -> M.Map Node (FlowState, FlowState)
+    addDeps (deps, m) = let base = depsToState deps in M.map (\(a,b) -> (FlowState base a, FlowState base b)) m
 
     -- Collect all the states that each node has resulted in.
     groupByNode :: forall k v. M.Map k (M.Map Node v) -> M.Map Node [v]
     groupByNode pathMap = M.fromListWith (++) $ map (\(k,v) -> (k,[v])) $ concatMap M.toList $ M.elems pathMap
 
-    -- Merge all the pre/post states for each node. This would have been a foldM if Map had one.
-    flattenByNode ctx m = M.fromDistinctAscList <$> (mapM (mergePair ctx) $ M.toList m)
-
-    mergeAllStates ctx pairs =
+    -- The pre/post states for each node
+    toExternal pairs =
         let
             (pres, posts) = unzip pairs
-        in do
-            pre <- mergeStates ctx (error $ pleaseReport "Null node states") pres
-            post <- mergeStates ctx (error $ pleaseReport "Null node states") posts
-            return (pre, post)
-
-    mergePair ctx (node, list) = do
-        merged <- mergeAllStates ctx list
-        return (node, merged)
+        in
+            (flowsToExternal pres, flowsToExternal posts)
 
     -- Get the all the functions defined in an InternalState
     getFunctionTargets :: InternalState -> M.Map Node FunctionDefinition

@@ -76,11 +76,12 @@ bash/sh files. `zsh-eval/run.sh` reproduces the parse, output and speed figures,
 | measure | result |
 |---|---|
 | zsh files that fail to parse | 1 of 2,168, and it is a README, not a script |
-| zsh's own tests, cut into chunks the way zsh's test runner does | of the 2,876 chunks zsh 5.9 accepts, 2,853 get no syntax error |
+| zsh's own tests, cut into chunks the way zsh's test runner does | of the 2,876 chunks zsh 5.9 accepts, 2,864 get no syntax error |
 | bash/sh output with every optional check on, compared with ShellCheck `29055e4` | identical on 9,218 of 9,221 files; the other 3 only list zsh among the supported shells in SC1008 |
 | false alarms among random zsh warnings of v0.2.1 | 33% (main corpus), 47% (the other projects), 32.5% and 37.5% (34 new projects, by each of the two reviewers) |
 | false alarms among those of them that are still given | 4.5%, 11.1%, 3.9% and 6.2%; the rules were written from these corpora, so the share on projects that nobody has read is higher and will be measured for v1.0 |
-| wall time on a fixed sample of 1,500 bash/sh files, side by side with ShellCheck `29055e4` | 36% less, the median of three runs |
+| wall time on a fixed sample of 1,500 bash/sh files, side by side with ShellCheck `29055e4` | 42% less, the median of three runs |
+| peak memory on the heaviest zsh files, zinit.zsh and p10k.zsh | 218 MB and 452 MB |
 
 The false-alarm figures come from labelling random samples by hand, not from the command.
 Two reviewers labelled each sample without seeing each other's labels (Claude and Codex, both
@@ -125,7 +126,8 @@ publish for their branch and for ShellCheck master (`6e9ef7c`) forced to bash:
   and code), zsherlock still gives all 11 they marked as real bugs and 64 of the 69 they marked
   correct but minor, and no longer gives 146 of the 164 they marked as false alarms.
 - zsherlock passes their 206 syntax snippets, like their branch. On their split of zsh's own
-  tests, 2,831 of 2,922 blocks agree with `zsh -n` (their branch: 2,823).
+  tests, 2,824 of 2,922 blocks agree with `zsh -n` (their branch: 2,823). zsherlock reads zsh
+  5.10's `${ cmd }`, so it also accepts some blocks that zsh 5.9 rejects, with a warning.
 
 The bug list was compiled by adios-404, not by us, and apart from those three checks the rules
 were not tuned to it: the commit of their corpus quoted here, `0a839f0`, is from 29 Nov 2026
