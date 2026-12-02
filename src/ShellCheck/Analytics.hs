@@ -1300,17 +1300,51 @@ prop_checkArrayAsStringZsh10 = verifyNot checkArrayAsString "#!/bin/zsh\nlocal a
 prop_checkArrayAsStringZsh12 = verifyNot checkArrayAsString "#!/bin/zsh\nlocal a=${@[(I)--silly]} b=${@[n]}"
 prop_checkArrayAsStringZsh13 = verify checkArrayAsString "#!/bin/zsh\nlocal a=${@[n,m]}"
 prop_checkArrayAsStringZsh11 = verify checkArrayAsString "#!/bin/zsh\nlocal a=\"$@[2,-1]\""
-checkArrayAsString params (T_Assignment id _ _ _ word) =
+prop_checkArrayAsStringZshInteger1 = verifyNot checkArrayAsString "#!/bin/zsh\nf() { integer ret; ret=flag?1:2; local -i n; n=a*2; float x; x=y?1:0; }"
+prop_checkArrayAsStringZshInteger2 = verify checkArrayAsString "#!/bin/zsh\nf() { integer ret; }\nret=flag?1:2"
+checkArrayAsString params t@(T_Assignment id _ name _ word) =
     unless (isZshJoined params word || isZshElement params word) $
     if willConcatInAssignment word
     then
       warn (getId word) 2124
         "Assigning an array to a string! Assign as array, or use * instead of @ to concatenate."
     else
-      when (willBecomeMultipleArgs word) $
+      when (willBecomeMultipleArgs word && not (isZshNumericAssignment params t name)) $
         warn (getId word) 2125
           "Brace expansions and globs are literal in assignments. Quote it or use an array."
 checkArrayAsString _ _ = return ()
+
+-- zsh: an assignment to a name that the same function declares with integer
+-- or float, or typeset -i, -F or -E, is arithmetic, as in integer n; n=a?1:2
+isZshNumericAssignment params t name =
+    shellType params == Zsh && any declaresHere (variableFlow params)
+  where
+    scope = zshCodeScope params t
+    declaresHere (Assignment (base@T_SimpleCommand {}, _, declared, _)) =
+        declared == name && numeric base && zshCodeScope params base == scope
+    declaresHere _ = False
+    numeric base =
+        case getCommandName base of
+            Just command | command `elem` ["integer", "float"] -> True
+            Just command -> command `elem` ["local", "typeset", "declare", "private"]
+                && any (`elem` ["i", "F", "E"]) (map snd $ getAllFlags base)
+            Nothing -> False
+
+-- zsh: ${name[@]} of a name that the script only sets as a string is that
+-- one string, as in local tag=$(cmd); [[ ${tag[@]:0:4} == tags ]]
+isZshScalarExpansion params word =
+    shellType params == Zsh && not (null arrays) && all scalar arrays
+  where
+    arrays = filter isArrayExpansion $ getWordParts word
+    scalar part =
+        case part of
+            T_DollarBraced _ _ l ->
+                let name = getBracedReference (concat $ oversimplify l)
+                    types = [dataType | Assignment (_, _, assigned, dataType) <- variableFlow params, assigned == name]
+                in isVariableName name && not (null types) && all isString types
+            _ -> False
+    isString (DataString _) = True
+    isString _ = False
 
 -- zsh: $@[-1] and ${argv[2]} are one element
 isZshElement params word =
@@ -3791,6 +3825,10 @@ prop_checkUnusedZshSeparateOptionScopes = verifyCodesTree checkUnusedAssignments
     "#!/bin/zsh\nf() { local -a choices=(a) flags=(-a choices); print -l -- \"$flags[@]\"; }\ng() { local -a flags=(-q); _files \"$flags[@]\"; }\nf; g"
 prop_checkUnusedZshWrapperOptionArray = verifyNotTree checkUnusedAssignments
     "#!/bin/zsh\nlocal -a labels=(a) opts=(-F labels); _sys_calls \"$opts[@]\""
+prop_checkUnusedZshDefaultUser = verifyNotTree checkUnusedAssignments "#!/bin/zsh\nDEFAULT_USER=`whoami`"
+-- zsh: allexport set in a function that keeps its options local holds only there
+prop_checkUnusedZshLocalAllexport1 = verifyNotTree checkUnusedAssignments "#!/bin/zsh\nf() { setopt localoptions allexport; x=1; }"
+prop_checkUnusedZshLocalAllexport2 = verifyTree checkUnusedAssignments "#!/bin/zsh\nf() { setopt localoptions allexport; }\nx=1"
 checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
   where
     flow = variableFlow params
@@ -3808,7 +3846,7 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
     unused = Map.assocs $ Map.difference assignments references
 
     warnFor (name, token) =
-        unless ("_" `isPrefixOf` name || hasAllexport params || isZshException name token) $
+        unless ("_" `isPrefixOf` name || hasAllexportAt params token || isZshException name token) $
             warn (getId token) 2034 $
                 name ++ " appears unused. Verify use (or export if used externally)."
 
@@ -3842,9 +3880,10 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
             return $ any ((== Just name) . getLiteralString) args)
 
     -- These exact public parameters are read by the vi-mode, history search,
-    -- autosuggestions, Powerlevel10k/gitstatus and shunit2 frameworks.
+    -- autosuggestions, Powerlevel10k/gitstatus and shunit2 frameworks, and
+    -- DEFAULT_USER by the agnoster and Powerlevel9k/10k prompts.
     frameworkVariables =
-        ["MODE_INDICATOR", "HISTORY_SUBSTRING_SEARCH_HIGHLIGHT_FOUND",
+        ["DEFAULT_USER", "MODE_INDICATOR", "HISTORY_SUBSTRING_SEARCH_HIGHLIGHT_FOUND",
          "HISTORY_SUBSTRING_SEARCH_HIGHLIGHT_NOT_FOUND", "HISTORY_SUBSTRING_SEARCH_GLOBBING_FLAGS",
          "ZSH_AUTOSUGGEST_USE_ASYNC", "P9K_TASKWARRIOR_OVERDUE_COUNT", "P9K_TASKWARRIOR_PENDING_COUNT",
          "VCS_STATUS_REMOTE_BRANCH", "SHUNIT_PARENT"]
@@ -5088,6 +5127,8 @@ prop_checkCdAndBack5 = verifyNot checkCdAndBack "cd ..; foo; cd .."
 prop_checkCdAndBack6 = verify checkCdAndBack "for dir in */; do cd \"$dir\"; some_cmd; cd ..; done"
 prop_checkCdAndBack7 = verifyNot checkCdAndBack "set -e; for dir in */; do cd \"$dir\"; some_cmd; cd ..; done"
 prop_checkCdAndBack8 = verifyNot checkCdAndBack "cd tmp\nfoo\n# shellcheck disable=SC2103\ncd ..\n"
+prop_checkCdAndBackZsh1 = verifyNot checkCdAndBack "#!/bin/zsh\nf() { emulate -L zsh -o err_exit; for d in */; do cd $d; foo; cd ..; done; }"
+prop_checkCdAndBackZsh2 = verify checkCdAndBack "#!/bin/zsh\nf() { emulate -L zsh -o err_exit; }\nfor d in */; do cd $d; foo; cd ..; done"
 checkCdAndBack params t =
     unless (hasErrexit params) $ mapM_ doList $ getCommandSequences t
   where
@@ -5110,6 +5151,7 @@ checkCdAndBack params t =
 
     doList list = sequence_ $ do
         cd <- findCdPair $ mapMaybe getCandidate list
+        guard . not $ zshSetsLocallyAt params "errexit" t
         return $ info cd 2103 "Use a ( subshell ) to avoid having to cd back."
 
 prop_checkLoopKeywordScope1 = verify checkLoopKeywordScope "continue 2"
@@ -5811,6 +5853,11 @@ prop_checkTestArgumentSplittingZsh13 = verify checkTestArgumentSplitting "#!/bin
 prop_checkTestArgumentSplittingZsh14 = verifyNot checkTestArgumentSplitting "#!/bin/zsh\nsetopt extendedglob\n[[ $dump(#qNmh-20) ]] || [[ $v(#qN/) == a ]]"
 prop_checkTestArgumentSplittingZsh15 = verify checkTestArgumentSplitting "#!/bin/zsh\nsetopt extendedglob\n[[ *.zwc ]]"
 prop_checkTestArgumentSplittingZsh9 = verifyNot checkTestArgumentSplitting "#!/bin/zsh\nsetopt extendedglob\n[[ -f ${target}(#qNm-30) ]]"
+prop_checkTestArgumentSplittingZshScalar1 = verifyNot checkTestArgumentSplitting "#!/bin/zsh\nf() { local tag=$(git describe); [[ ${tag[@]:0:4} == tags ]]; }"
+prop_checkTestArgumentSplittingZshScalar2 = verify checkTestArgumentSplitting "#!/bin/zsh\nf() { local tag=$(git describe); tag=(a b); [[ ${tag[@]:0:4} == tags ]]; }"
+prop_checkTestArgumentSplittingZshScalar3 = verify checkTestArgumentSplitting "#!/bin/zsh\n[[ ${list[@]:0:4} == tags ]]"
+-- builtin emulate also sets options
+prop_checkTestArgumentSplittingZshBuiltinEmulate = verifyNot checkTestArgumentSplitting "#!/bin/zsh\nf() {\nbuiltin emulate -L zsh -o extendedglob\n[[ -f $DIR/*[^~](#qNY1.,@) ]]\n}"
 checkTestArgumentSplitting :: Parameters -> Token -> Writer [TokenComment] ()
 checkTestArgumentSplitting params t =
     case t of
@@ -5876,7 +5923,7 @@ checkTestArgumentSplitting params t =
 
     checkArrays typ token =
         when (any isArrayExpansion (getWordParts token)
-                && not (isZshElement params token || isZshJoined params token)) $
+                && not (isZshElement params token || isZshJoined params token || isZshScalarExpansion params token)) $
             if typ == SingleBracket
             then warn (getId token) 2198 "Arrays don't work as operands in [ ]. Use a loop (or concatenate with * instead of @)."
             else err (getId token) 2199 "Arrays implicitly concatenate in [[ ]]. Use a loop (or explicit * instead of @)."
@@ -5976,6 +6023,15 @@ prop_checkUncheckedCdInFunction8 = verifyNotTree checkUncheckedCdPushdPopd "foo(
 prop_checkUncheckedCdInFunctionZsh = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\n() { cd /abc }"
 prop_checkUncheckedCdInFunctionZsh2 = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() cd \"$1\"\nf /tmp || exit"
 prop_checkUncheckedCdInFunctionZsh3 = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\n() { cd /abc } || exit"
+prop_checkUncheckedCdZshLocalErrexit1 = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { setopt localoptions errexit; cd /tmp; foo; }"
+prop_checkUncheckedCdZshLocalErrexit2 = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { setopt localoptions errexit; }\ncd /tmp\nfoo"
+-- zsh: a cd right before a return or exit that passes its status on, as in
+-- a function's body, also in an if or a loop
+prop_checkUncheckedCdZshBeforeReturn1 = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() {\n  if ! git pull; then\n    warn\n    cd \"$old\"\n    return\n  fi\n  work\n}"
+prop_checkUncheckedCdZshBeforeReturn2 = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nfor d in a b; do cd $d; exit $?; done"
+prop_checkUncheckedCdZshBeforeReturn3 = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { if x; then cd \"$old\"; return 1; fi; work; }"
+prop_checkUncheckedCdZshBeforeReturn4 = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { if x; then cd \"$old\"; fi; work; }"
+prop_checkUncheckedCdBashBeforeReturn = verifyTree checkUncheckedCdPushdPopd "f() { if x; then cd \"$old\"; return; fi; work; }"
 
 checkUncheckedCdPushdPopd params root =
     if hasErrexit params then
@@ -5987,7 +6043,9 @@ checkUncheckedCdPushdPopd params root =
             && not (isSafeDir t)
             && not (name `elem` ["pushd", "popd"] && ("n" `elem` map snd (getAllFlags t)))
             && not (isLastCommandInFunction t)
-            && not (isCondition $ getPath (parentMap params) t) =
+            && not (isCondition $ getPath (parentMap params) t)
+            && not (zshSetsLocallyAt params "errexit" t)
+            && not (isBeforeZshReturn t) =
                 warnWithFix (getId t) 2164
                     ("Use '" ++ name ++ " ... || exit' or '" ++ name ++ " ... || return' in case " ++ name ++ " fails.")
                     (fixWith [replaceEnd (getId t) params 0 " || exit"])
@@ -6000,11 +6058,7 @@ checkUncheckedCdPushdPopd params root =
         go (child:T_BraceGroup _ commands:T_Function {}:_) =
             case dropWhile ((/= getId child) . getId) commands of
                 [_] -> True
-                [_, T_Pipeline _ [] [T_Redirecting _ [] (T_SimpleCommand _ [] (cmd:args))]] ->
-                    getLiteralString cmd `elem` [Just "return", Just "exit"] && case args of
-                        [] -> True
-                        [T_NormalWord _ [T_DollarBraced _ False status]] -> getLiteralString status == Just "?"
-                        _ -> False
+                [_, next] -> returnsStatus next
                 _ -> False
         -- zsh: `f() cd "$1"`, where the command is the whole body
         go (child:T_Function _ _ _ _ body:_) | getId body == getId child && isCommandBody body = True
@@ -6015,6 +6069,27 @@ checkUncheckedCdPushdPopd params root =
                 T_BraceGroup {} -> False
                 T_Subshell {} -> False
                 _ -> True
+    -- `return`, `exit`, `return $?` or `exit $?`
+    returnsStatus t =
+        case t of
+            T_Pipeline _ [] [T_Redirecting _ [] (T_SimpleCommand _ [] (cmd:args))] ->
+                getLiteralString cmd `elem` [Just "return", Just "exit"] && case args of
+                    [] -> True
+                    [T_NormalWord _ [T_DollarBraced _ False status]] -> getLiteralString status == Just "?"
+                    _ -> False
+            _ -> False
+    -- zsh: nothing runs in the wrong directory after the cd, and its status
+    -- is passed on, in any list of commands, as in `then cd "$old"; return; fi`
+    isBeforeZshReturn t =
+        shellType params == Zsh && go (NE.tail $ getPath (parentMap params) t)
+      where
+        go (child:parent:rest) =
+            case filter (any ((== getId child) . getId)) (getCommandSequences parent) of
+                list:_ -> case dropWhile ((/= getId child) . getId) list of
+                    [_, next] -> returnsStatus next
+                    _ -> False
+                [] -> go (parent:rest)
+        go _ = False
     isSafeDir t = case oversimplify t of
           [_, str] -> str `matches` regex
           _ -> False
@@ -7139,11 +7214,15 @@ prop_checkUselessBangZshLone =
         && maybe False (all (isNothing . tcFix)) (runAndGetComments (runNodeAnalysis checkUselessBang) script)
   where
     script = "#!/bin/zsh\nset -e\n!\nprintf '%s\\n' continued\n"
-checkUselessBang params t = when (hasErrexit params) $ mapM_ check (getNonReturningCommands t)
+prop_checkUselessBangZshLocal1 = verify checkUselessBang "#!/bin/zsh\nf() { setopt localoptions errexit; foo; ! true; bar; }"
+prop_checkUselessBangZshLocal2 = verifyNot checkUselessBang "#!/bin/zsh\nf() { setopt localoptions errexit; }\n! true\nbar"
+checkUselessBang params t =
+    when (hasErrexit params || not (Map.null $ zshLocalOptionScopes params)) $
+        mapM_ check (getNonReturningCommands t)
   where
     check t =
         case t of
-            T_Banged id cmd | not $ isCondition (getPath (parentMap params) t) ->
+            T_Banged id cmd | not $ isCondition (getPath (parentMap params) t), hasErrexitAt params t ->
                 if shellType params == Zsh && isEmptyCommand cmd
                 then info id 2251 "This lone ! skips errexit. Check its exit status if it matters."
                 else addComment $ makeCommentWithFix InfoC id 2251
@@ -7903,11 +7982,15 @@ prop_checkSetESuppressed24B = verifyNotTree checkSetESuppressed "builtin set -e;
 prop_checkSetESuppressed25 = verifyTree    checkSetESuppressed "set -e; shopt -u inherit_errexit; set -o pipefail; f(){ :; }; x=$(f)"
 prop_checkSetESuppressed26 = verifyTree    checkSetESuppressed "set -e; set -euo pipefail; f(){ :; }; x=$(f)"
 prop_checkSetESuppressed27 = verifyTree    checkSetESuppressed "builtin set -e; builtin set -euo pipefail; f(){ :; }; x=$(f)"
+prop_checkSetESuppressedZsh1 = verifyTree checkSetESuppressed "#!/bin/zsh\nf() { :; }\ng() { emulate -L zsh -o err_exit; if f; then :; fi; }"
+prop_checkSetESuppressedZsh2 = verifyNotTree checkSetESuppressed "#!/bin/zsh\nf() { :; }\ng() { emulate -L zsh -o err_exit; }\nif f; then :; fi"
 
 checkSetESuppressed params t =
-    if hasErrexit params then runNodeAnalysis checkNode params t else []
+    if hasErrexit params || not (Map.null $ zshLocalOptionScopes params)
+    then runNodeAnalysis checkNode params t
+    else []
   where
-    checkNode _ (T_SimpleCommand _ _ (cmd:_)) = when (isFunction cmd) (checkCmd cmd)
+    checkNode _ (T_SimpleCommand _ _ (cmd:_)) = when (isFunction cmd && hasErrexitAt params cmd) (checkCmd cmd)
     checkNode _ _ = return ()
 
     functions_ = functions t
@@ -7989,6 +8072,8 @@ prop_checkExtraMaskedReturns40 = verifyNotTree checkExtraMaskedReturns "eval \"$
 prop_checkExtraMaskedReturns41 = verifyTree checkExtraMaskedReturns "true \"$(false || cat)\""
 prop_checkExtraMaskedReturnsZsh1 = verifyTree checkExtraMaskedReturns "#!/bin/zsh\nset +o pipefail\nmake | cat"
 prop_checkExtraMaskedReturnsZsh2 = verifyNotTree checkExtraMaskedReturns "#!/bin/zsh\nsetopt PIPE_FAIL\nmake | cat"
+prop_checkExtraMaskedReturnsZsh3 = verifyNotTree checkExtraMaskedReturns "#!/bin/zsh\nf() { setopt localoptions pipefail; make | cat; true; }"
+prop_checkExtraMaskedReturnsZsh4 = verifyTree checkExtraMaskedReturns "#!/bin/zsh\nf() { setopt localoptions pipefail; }\nmake | cat"
 
 checkExtraMaskedReturns params t =
     runNodeAnalysis findMaskingNodes params (removeTransparentCommands t)
@@ -8000,7 +8085,7 @@ checkExtraMaskedReturns params t =
     findMaskingNodes _ (T_HereDoc _ _ _ _ list) = findMaskedNodesInList list
     findMaskingNodes _ (T_HereString _ word) = findMaskedNodesInList [word]
     findMaskingNodes _ (T_NormalWord _ parts) = findMaskedNodesInList $ allButLastSimpleCommands parts
-    findMaskingNodes _ (T_Pipeline _ _ cmds) | not (hasPipefail params) = findMaskedNodesInList $ allButLastSimpleCommands cmds
+    findMaskingNodes _ pipeline@(T_Pipeline _ _ cmds) | not (hasPipefailAt params pipeline) = findMaskedNodesInList $ allButLastSimpleCommands cmds
     findMaskingNodes _ (T_ProcSub _ _ list) = findMaskedNodesInList list
     findMaskingNodes _ (T_SimpleCommand _ assigns (_:args)) = findMaskedNodesInList $ assigns ++ args
     findMaskingNodes _ (T_SimpleCommand _ assigns []) = findMaskedNodesInList $ allButLastSimpleCommands assigns

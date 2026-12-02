@@ -83,16 +83,20 @@ composeAnalyzers f g x = f x >> g x
 
 data Parameters = Parameters {
     -- Whether this script has 'set -a' or 'set -o allexport' anywhere.
+    -- In zsh, not counting a function that keeps its options local: see
+    -- zshLocalOptionScopes and hasAllexportAt.
     hasAllexport       :: Bool,
     -- Whether this script has the 'lastpipe' option set/default.
     hasLastpipe        :: Bool,
     -- Whether this script has the 'inherit_errexit' option set/default.
     hasInheritErrexit  :: Bool,
     -- Whether this script has 'set -e' or 'set -o errexit' anywhere.
+    -- In zsh, not counting a function that keeps its options local.
     hasErrexit         :: Bool,
     -- Whether this script has 'set -f' or 'set -o noglob' anywhere.
     hasNoglob          :: Bool,
     -- Whether this script has 'set -o pipefail' anywhere.
+    -- In zsh, not counting a function that keeps its options local.
     hasPipefail        :: Bool,
     -- Whether this script has 'shopt -s execfail' anywhere.
     hasExecfail        :: Bool,
@@ -117,6 +121,10 @@ data Parameters = Parameters {
     unsetsZshEquals :: Bool,
     -- Whether a zsh script makes unset parameters an error
     unsetsZshUnset :: Bool,
+    -- zsh: the option changes in each function, by its Id, that keeps its
+    -- options local with `setopt localoptions` or `emulate -L`. They hold
+    -- only inside that function.
+    zshLocalOptionScopes :: Map.Map Id [ZshOptionChange],
     -- A linear (bad) analysis of data flow
     variableFlow       :: [StackData],
     -- The names that this script sets or declares as a whole, rather than
@@ -264,8 +272,8 @@ makeParameters spec = params
     params = Parameters {
         rootNode = root,
         shellType = fromMaybe (determineShell (asFallbackShell spec) root) $ asShellType spec,
-        hasAllexport = shellOption (zshSets "allexport") containsAllexport,
-        hasErrexit = shellOption (zshSets "errexit") containsErrexit,
+        hasAllexport = shellOption (zshSetsOutsideLocalScopes "allexport") containsAllexport,
+        hasErrexit = shellOption (zshSetsOutsideLocalScopes "errexit") containsErrexit,
         hasNoglob = shellOption zshDisablesGlob containsNoglob,
         hasLastpipe =
             case shellType params of
@@ -286,7 +294,7 @@ makeParameters spec = params
                 Ksh  -> False
                 -- zsh's command substitutions inherit errexit
                 Zsh  -> True,
-        hasPipefail = shellOption (zshSets "pipefail") containsPipefail,
+        hasPipefail = shellOption (zshSetsOutsideLocalScopes "pipefail") containsPipefail,
         hasExecfail =
             case shellType params of
                 Bash -> containsExecfail root
@@ -304,6 +312,9 @@ makeParameters spec = params
         setsZshGlobAssign = shellType params == Zsh && zshSets "globassign",
         unsetsZshEquals = shellType params == Zsh && ZshUnsetOption "equals" `elem` zshChanges,
         unsetsZshUnset = shellType params == Zsh && ZshUnsetOption "unset" `elem` zshChanges,
+        zshLocalOptionScopes =
+            if shellType params /= Zsh then Map.empty
+            else Map.fromList . execWriter $ doAnalysis (tell . localOptionScope) root,
         shellTypeSpecified = isJust (asShellType spec) || isJust (asFallbackShell spec),
         idMap = getTokenMap root,
         parentMap = getParentTree root,
@@ -343,6 +354,15 @@ makeParameters spec = params
     shellOption zshValue other = if shellType params == Zsh then zshValue else other root
     zshChanges = zshScriptOptionChanges root ++ zshOptionsInCommands root
     zshSets option = ZshSetOption option `elem` zshChanges
+    -- An option set in a function that keeps its options local is on only
+    -- there: checks ask about it per token, with hasErrexitAt and the like.
+    zshSetsOutsideLocalScopes option = ZshSetOption option `elem`
+        (zshScriptOptionChanges root ++ zshOptionsOutsideLocalScopes root)
+    localOptionScope t =
+        case t of
+            T_Function id _ _ _ body | zshKeepsOptionsLocal body -> [(id, zshOptionsInCommands body)]
+            T_AnonymousFunction id _ body | zshKeepsOptionsLocal body -> [(id, zshOptionsInCommands body)]
+            _ -> []
     -- A local glob change should not suppress warnings elsewhere. Use the
     -- stream that tracks persistent changes and the active option letters.
     zshDisablesGlob = ZshUnsetOption "glob" `elem` zshOptionChanges root
@@ -429,20 +449,38 @@ zshOptionChanges root = resolveZshGlobFlags $
             OuterToken _ inner -> t : concatMap topLevel (foldr (:) [] inner)
 
     functionLevel body =
-        let commands = unconditional body
-        in if any makesLocal commands then [] else commands
-    unconditional t =
-        case t of
-            T_BraceGroup _ list -> concatMap unconditional list
-            T_Annotation _ _ inner -> unconditional inner
-            T_Pipeline _ _ [command] -> unconditional command
-            T_Redirecting _ _ command -> unconditional command
-            T_SimpleCommand {} -> [t]
-            _ -> []
+        if zshKeepsOptionsLocal body then [] else zshUnconditionalCommands body
+
+-- The commands of a function body that always run
+zshUnconditionalCommands t =
+    case t of
+        T_BraceGroup _ list -> concatMap zshUnconditionalCommands list
+        T_Annotation _ _ inner -> zshUnconditionalCommands inner
+        T_Pipeline _ _ [command] -> zshUnconditionalCommands command
+        T_Redirecting _ _ command -> zshUnconditionalCommands command
+        T_SimpleCommand {} -> [t]
+        _ -> []
+
+-- Whether a function body keeps its option changes to itself, with an
+-- unconditional `setopt localoptions` or `emulate -L`
+zshKeepsOptionsLocal body = any makesLocal (zshUnconditionalCommands body)
+  where
     makesLocal t =
         ZshSetOption "localoptions" `elem` zshCommandOptionChanges t
-        || getCommandName t == Just "emulate"
-            && any (\w -> take 1 w == "-" && 'L' `elem` w) (map (fromMaybe "" . getLiteralString) $ arguments t)
+        || case zshBuiltinWords t of
+            Just ("emulate", args) -> any (\w -> take 1 w == "-" && 'L' `elem` w) args
+            _ -> False
+
+-- The name and the arguments of a simple command, also after `builtin`, as in
+-- `builtin emulate -L zsh`. Words that aren't literal are empty.
+zshBuiltinWords t =
+    case t of
+        T_SimpleCommand _ _ words ->
+            case map (fromMaybe "" . getLiteralString) words of
+                "builtin" : name : args -> Just (name, args)
+                name : args -> Just (name, args)
+                [] -> Nothing
+        _ -> Nothing
 
 zshScriptOptionChanges root =
     case root of
@@ -484,11 +522,13 @@ zshShebangOptionChanges shebang =
 
 -- The option changes made by one command: setopt, unsetopt, set, emulate or
 -- an assignment to the options array
+-- zsh's `command setopt` looks for an external setopt, and fails.
+prop_zshCommandOptionChanges1 = zshOptionChanges' "builtin emulate -L zsh -o extendedglob; command setopt ksh_arrays; builtin set -e"
+    == [ZshEmulate "zsh", ZshSetOption "extendedglob", ZshSetOption "errexit"]
 zshCommandOptionChanges t =
     case t of
         T_SimpleCommand {} -> fromMaybe [] $ do
-            name <- getCommandName t
-            let args = map (fromMaybe "" . getLiteralString) $ arguments t
+            (name, args) <- zshBuiltinWords t
             return $ case name of
                 "setopt" -> setoptChanges True args
                 "unsetopt" -> setoptChanges False args
@@ -591,6 +631,50 @@ setsZshOptionAnywhere option root =
     ZshSetOption option `elem` zshOptionsInCommands root
 
 zshOptionsInCommands root = execWriter (doAnalysis (tell . zshCommandOptionChanges) root)
+
+-- The option changes in all commands except the ones in a function that
+-- keeps its options local
+prop_zshOptionsOutsideLocalScopes1 =
+    zshOptionsOutsideLocalScopes (root "f() { setopt localoptions pipefail; }; g() { emulate -L zsh; set -e; }; (set -a); h() { setopt errexit; }; () { setopt local_options all_export; }")
+        == [ZshSetOption "allexport", ZshSetOption "errexit"]
+  where root = fromJust . prRoot . pScript . ("#!/bin/zsh\n" ++)
+zshOptionsOutsideLocalScopes root = go root
+  where
+    go t =
+        case t of
+            T_Function _ _ _ _ body | zshKeepsOptionsLocal body -> []
+            T_AnonymousFunction _ _ body | zshKeepsOptionsLocal body -> []
+            OuterToken _ inner -> zshCommandOptionChanges t ++ concatMap go (foldr (:) [] inner)
+
+-- zsh: whether a function around the token keeps its options local and
+-- turns this option on, as in `f() { setopt localoptions errexit; cd x; }`
+zshSetsLocallyAt :: Parameters -> String -> Token -> Bool
+zshSetsLocallyAt params option t =
+    not (Map.null scopes) && any setsHere (NE.toList $ getPath (parentMap params) t)
+  where
+    scopes = zshLocalOptionScopes params
+    setsHere token = maybe False (ZshSetOption option `elem`) $ Map.lookup (getId token) scopes
+
+-- Whether errexit, pipefail or allexport is on at a token: set for the whole
+-- script, or in a zsh function around the token that keeps its options local
+hasErrexitAt params t = hasErrexit params || zshSetsLocallyAt params "errexit" t
+hasPipefailAt params t = hasPipefail params || zshSetsLocallyAt params "pipefail" t
+hasAllexportAt params t = hasAllexport params || zshSetsLocallyAt params "allexport" t
+
+prop_zshLocalOptions1 =
+    not (hasPipefail params) && not (hasErrexit params) && not (hasAllexport params)
+    && hasPipefailAt params inF && hasErrexitAt params inF && hasAllexportAt params inF
+    && not (hasPipefailAt params outside) && not (hasErrexitAt params outside)
+  where
+    params = zshOptionsTest "f() { setopt local_options pipe_fail err_exit all_export; inside; }\noutside"
+    named name = head [t | t <- Map.elems (idMap params), getCommandName t == Just name]
+    inF = named "inside"
+    outside = named "outside"
+prop_zshLocalOptions2 =
+    hasErrexit (zshOptionsTest "f() { setopt err_exit; }")
+    && hasPipefail (zshOptionsTest "f() { [[ -n $x ]] && setopt pipe_fail; }")
+    && not (hasErrexit (zshOptionsTest "f() { emulate -LR zsh -o err_exit; }"))
+    && not (hasErrexit (zshOptionsTest "f() { builtin emulate -L zsh; set -e; }"))
 
 prop_zshGeneralOptions1 = hasAllexport params && hasErrexit params && hasPipefail params
   where params = zshOptionsTest "setopt ALL_EXPORT ERR_EXIT PIPE_FAIL"
@@ -1246,7 +1330,7 @@ getZshReferencedVariables t =
             | name `elem` zshPromptVariables && name `notElem` ["PS1", "PS2", "PS3", "PS4"] ->
                 map (\x -> (t, t, x)) $ getVariablesFromLiteralToken word
         T_SimpleCommand {} ->
-            map (\x -> (t, t, x)) (zshCompletionArrayNames t ++ zshStatusNames t)
+            map (\x -> (t, t, x)) (zshCompletionArrayNames t ++ zshStatusNames t ++ zshPrintfNames t)
                 ++ [(t, quoted, x) | (quoted, x) <- zshSpecStringNames t]
         _ -> []
 
@@ -1401,6 +1485,43 @@ zshStatusNames t =
             | getLiteralString cmd `elem` [Just "return", Just "exit"] ->
                 maybe [] zshArithmeticNames (getLiteralString arg)
         _ -> []
+
+-- zsh's printf evaluates the argument of a numeric conversion like %d as
+-- arithmetic, so `printf '%d;%x\n' r g` reads r and g. With more arguments
+-- than conversions, the format is used again.
+prop_zshPrintfNames1 = zshReferencedNames "#!/bin/zsh\nprintf '\\e[48;2;%d;%d;%dm ' r g b; printf '%s=%5.*f\\n' name prec val"
+    == ["r", "g", "b", "prec", "val"]
+prop_zshPrintfNames2 = null $ zshReferencedNames "#!/bin/zsh\nprintf '%s %c %%d\\n' a b; printf '%2$d %1$d' x y; printf $fmt n; printf -v out '%s' s"
+prop_zshPrintfNames3 = zshReferencedNames "#!/bin/zsh\nprintf -v out '%d' n+1; printf -- '%i/%s\\n' i s j t"
+    == ["n", "i", "j"]
+zshPrintfNames t =
+    case t of
+        T_SimpleCommand _ _ (cmd:args) | getLiteralString cmd == Just "printf" -> fromMaybe [] $ do
+            format:values <- return $ dropOptions args
+            kinds <- conversions =<< getLiteralString format
+            guard $ or kinds
+            return $ concat [maybe [] zshArithmeticNames (getLiteralString value)
+                            | (True, value) <- zip (cycle kinds) values]
+        _ -> []
+  where
+    dropOptions args =
+        case map getLiteralString args of
+            Just "-v" : _ : _ -> drop 2 args
+            Just "--" : _ -> drop 1 args
+            _ -> args
+    -- For each argument a conversion takes, whether it's numeric. Nothing
+    -- for numbered arguments like %1$d, which this doesn't follow.
+    conversions format =
+        case format of
+            '%':'%':rest -> conversions rest
+            '%':rest -> do
+                let (spec, after) = span (`elem` "-+ #0123456789.*'") rest
+                guard $ "$" `notElem` [take 1 after]
+                letter:remaining <- return after
+                more <- conversions remaining
+                return $ map (const True) (filter (== '*') spec) ++ [letter `elem` "diouxXeEfFgGaA"] ++ more
+            _:rest -> conversions rest
+            [] -> return []
 
 zshArithmeticNames :: String -> [String]
 zshArithmeticNames s
