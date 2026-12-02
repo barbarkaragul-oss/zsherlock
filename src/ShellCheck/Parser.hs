@@ -3032,6 +3032,11 @@ prop_readPipeline2 = isWarning readPipeline "!cat /etc/issue | grep -i ubuntu"
 prop_readPipeline3 = isOk readPipeline "for f; do :; done|cat"
 prop_readPipeline4 = isOk readPipeline "! ! true"
 prop_readPipeline5 = isOk readPipeline "true | ! true"
+prop_readZshLoneBang1 = isOk readScript "#!/bin/zsh\nfn() { : && ! ; : }"
+prop_readZshLoneBang2 = isOk readScript "#!/bin/zsh\nif true; then\n  : && !\n  :\nfi"
+prop_readZshLoneBang3 = isOk readScript "#!/bin/zsh\nfn() { ! {!} && ! (!) || ! {!} }"
+prop_readZshLoneBang4 = isOk readScript "#!/bin/zsh\n! ! true\n! cat x | grep y"
+prop_readLoneBangBash = not $ isOk readScript "#!/bin/bash\n: && !\n:"
 readPipeline = do
     unexpecting "keyword/token" readKeyword
     readBanged readPipeSequence
@@ -3039,9 +3044,25 @@ readPipeline = do
 readBanged parser = do
     pos <- getPosition
     (T_Bang id) <- g_Bang
-    next <- readBanged parser
+    alone <- isFollowedBy zshLoneBangEnd
+    next <- if alone then emptyCommand <* spacing else readBanged parser
     return $ T_Banged id next
  <|> parser
+  where
+    -- An empty command, like that of a lone redirection
+    emptyCommand = do
+        start <- startSpan
+        cid <- endSpan start
+        rid <- endSpan start
+        pid <- endSpan start
+        return $ T_Pipeline pid [] [T_Redirecting rid [] $ T_SimpleCommand cid [] []]
+
+-- zsh: what can follow a ! that has no command after it, as in `: && !`,
+-- `{!}` or `(!)`. zsh negates the status of the empty command.
+zshLoneBangEnd = do
+    zshOnly
+    spacing
+    void (oneOf ";\n)}") <|> void (try $ string "&&") <|> void (try $ string "||") <|> void (char '&') <|> eof
 
 prop_readAndOr = isOk readAndOr "grep -i lol foo || exit 1"
 prop_readAndOr1 = isOk readAndOr "# shellcheck disable=1\nfoo"
@@ -4537,7 +4558,8 @@ g_Bang = do
     start <- startSpan
     char '!'
     id <- endSpan start
-    void spacing1 <|> do
+    alone <- isFollowedBy zshLoneBangEnd
+    unless alone $ void spacing1 <|> do
         pos <- getPosition
         parseProblemAt pos ErrorC 1035
             "You are missing a required space after the !."
