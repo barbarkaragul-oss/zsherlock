@@ -892,7 +892,8 @@ lookupStack' functionOnly get dep def ctx key = do
         -- Go up the stack until we find the value, and add
         -- a dependency on each state (including where it was found)
         res <- maybe (f rest) return (get (stackState s) key)
-        modifySTRef (dependencies s) $ S.insert $ dep key res
+        -- Strictly: a lazy set keeps every insertion until it's read
+        modifySTRef' (dependencies s) $ S.insert $ dep key res
         return res
 
 lookupStack = lookupStack' False
@@ -1014,7 +1015,7 @@ wouldBeRecursive ctx node = f (cStack ctx)
             if entryPoint s == node
             then return True
             else f rest
-        modifySTRef (dependencies s) $ S.insert $ DepIsRecursive node res
+        modifySTRef' (dependencies s) $ S.insert $ DepIsRecursive node res
         return res
 
 -- The main DFA 'transfer' function, applying the effects of a node to the output state
