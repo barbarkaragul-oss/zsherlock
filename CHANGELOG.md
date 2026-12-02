@@ -1,3 +1,35 @@
+## Unreleased
+The causes of false alarms that a new set of 40 zsh projects showed (set C,
+chosen by the same rule as halves A and B, and labelled by Claude and Codex
+without seeing each other's labels). bash and sh output is the same as before.
+
+### Fixed
+- zsh: an option that a function turns on after `setopt local_options` or
+  `emulate -L` holds only in that function. errexit, pipefail and allexport
+  set there no longer count for the whole file: SC2337 (grep -q under
+  pipefail) and SC2251 are no longer given outside the function, and SC2164,
+  SC2103 and SC2034 are no longer kept back outside it
+- zsh: `builtin emulate` and `builtin setopt` change the options like
+  `emulate` and `setopt` do, as in `builtin emulate -L zsh -o extendedglob`.
+  `command setopt` no longer counts: zsh looks for an external command there
+- zsh: a `cd` right before `return` or `exit`, with no status or with `$?`, in
+  an `if` or a loop no longer gets SC2164: nothing runs in the wrong
+  directory, and the status is passed on, as ShellCheck already allows at the
+  end of a function
+- zsh: a `case` that opens with `{` can end with `esac`, as zsh allows (SC1010)
+- zsh: `printf` reads the arguments of numeric conversions like `%d` as
+  arithmetic, so `printf '%d;%d' r g` uses `r` and `g` (SC2034)
+- zsh: an assignment to a variable declared with `integer` or `float`, or with
+  `typeset -i`, `-F` or `-E`, in the same function is arithmetic, so in
+  `n=a?1:2` the `?` is no glob (SC2125)
+- zsh: in `[[ ]]`, `${name[@]:0:4}` of a variable that the script only sets
+  as a string is that one string (SC2199)
+- zsh: a global alias that starts with an operator, like `alias -g A2='| awk
+  "{print \$2}"'`, is read as code, so its escaped `\$2` is no positional
+  parameter (SC2142)
+- zsh: `DEFAULT_USER` is a setting that the agnoster and Powerlevel9k/10k
+  prompts read (SC2034)
+
 ## zsherlock v0.3.0
 Far fewer false alarms in zsh code, and far less memory for all shells: the
 first two steps towards v1.0. The rules against false alarms came from three
