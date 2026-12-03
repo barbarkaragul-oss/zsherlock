@@ -79,6 +79,38 @@ ShellCheck's `version:` line, with the version of ShellCheck that zsherlock is b
 Editor plugins that let you choose the ShellCheck program and read that line can use
 zsherlock: point the setting at `zsherlock`.
 
+### In a GitHub workflow
+
+From v0.4.0 on, this repository is also a GitHub Action, for Linux, macOS and Windows
+runners. It downloads a zsherlock release, checks the download against its SHA-512 sum and
+its build provenance, and runs zsherlock on the zsh files that git tracks: the files that
+zsherlock itself checks as zsh, by their `#!` line, by their name (`.zsh`, `.zsh-theme`,
+`.zshrc` and the other startup files) or by a first line of `#compdef` or `#autoload`.
+Warnings show as annotations on the files, and the step fails when zsherlock reports
+anything at or above the severity it is given (`-S`, all of them by default).
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: barbarkaragul-oss/zsherlock@v0.4.0
+        with:
+          args: -S warning
+
+The inputs, all optional:
+
+- `files`: the files to check, one per line, instead of the search. The search does not
+  find a file that is zsh only by a `# shellcheck shell=zsh` directive or a
+  `.shellcheckrc`: name such a file here.
+- `path`: the folder or file to search, `.` by default.
+- `args`: more zsherlock options, such as `-S warning` or `-e SC1091`, split at spaces.
+- `version`: the release to run, by default the action's own: `@v0.4.0` runs v0.4.0.
+- `verify-provenance`: `true` by default. The check needs the GitHub CLI, which GitHub's
+  runners have; set it to `false` on a runner without it.
+
+The output `files-checked` is the number of files checked. Where there are many warnings,
+GitHub shows only some of them as annotations; the step's log lists them all. To be sure
+that a later change to the tag cannot change the action, give its full commit instead of
+`v0.4.0`, as this repository does with the actions it uses.
+
 ## How good it is
 
 Measured on two pinned corpora of real zsh code (2,168 files from zsh itself, Oh My Zsh,

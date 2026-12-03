@@ -1,0 +1,85 @@
+name: Try the GitHub Action
+
+# The action in action.yml, as a user's workflow runs it, on each system GitHub has a runner for.
+# It downloads published releases (the newest, and v0.3.0 for fixed results), so a pull request
+# can try it before a new release exists. Like try_programs, not for pushes to other branches:
+# their pull requests run it.
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  try_action:
+    name: Try the action (${{ matrix.runner }})
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Find the newest release
+        id: newest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      # From v0.4.0 on, this also checks the download's build provenance.
+      - name: The newest release passes a clean file
+        id: clean
+        uses: ./
+        with:
+          version: ${{ steps.newest.outputs.tag }}
+          files: test/action/clean.zsh
+
+      - name: A file with a fault fails
+        id: fault
+        continue-on-error: true
+        uses: ./
+        with:
+          version: v0.3.0
+          files: |
+            test/action/clean.zsh
+            test/action/fault.zsh
+
+      - name: A warning below the asked severity passes
+        id: severity
+        uses: ./
+        with:
+          version: v0.3.0
+          files: test/action/fault.zsh
+          args: -S error
+
+      - name: The search finds the zsh files and only those
+        id: search
+        uses: ./
+        with:
+          version: v0.3.0
+          path: test/action/search
+
+      - name: Check what the steps did
+        shell: bash
+        env:
+          CLEAN: ${{ steps.clean.outputs.files-checked }}
+          FAULT: ${{ steps.fault.outcome }}
+          FAULT_FILES: ${{ steps.fault.outputs.files-checked }}
+          SEARCH: ${{ steps.search.outputs.files-checked }}
+        run: |
+          set -u
+          ok=true
+          [ "$CLEAN" = 1 ] || { echo "The clean step checked '$CLEAN' files, not 1"; ok=false; }
+          [ "$FAULT" = failure ] || { echo "The step with a fault ended '$FAULT', not failure"; ok=false; }
+          [ "$FAULT_FILES" = 2 ] || { echo "The step with a fault checked '$FAULT_FILES' files, not 2"; ok=false; }
+          # plugin.zsh, theme.zsh-theme, .zshrc, bin/tool and functions/_tool, but not script.sh or notes.txt
+          [ "$SEARCH" = 5 ] || { echo "The search found '$SEARCH' files, not 5"; ok=false; }
+          $ok

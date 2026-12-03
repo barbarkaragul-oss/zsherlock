@@ -1,0 +1,65 @@
+name: zsherlock
+description: Check zsh scripts with zsherlock, an unofficial fork of ShellCheck with zsh support
+author: barbarkaragul-oss
+branding:
+  icon: search
+  color: gray-dark
+
+inputs:
+  version:
+    description: >
+      The zsherlock release to run, such as v0.4.0. By default the release that this copy of
+      the action belongs to: barbarkaragul-oss/zsherlock@v0.4.0 runs zsherlock v0.4.0.
+    required: false
+    default: ''
+  files:
+    description: >
+      The files to check, one per line, relative to the workspace. By default the files under
+      `path` that git tracks (all files, outside a git work tree) and that zsherlock checks as
+      zsh: by their #! line, by their name (.zsh, .zsh-theme, .zshrc and the other startup
+      files) or by a first line of #compdef or #autoload.
+    required: false
+    default: ''
+  path:
+    description: The folder or file to look for zsh files in, when `files` is not given.
+    required: false
+    default: '.'
+  args:
+    description: >
+      More options for zsherlock, separated by spaces, such as "-S warning" or "-e SC1091".
+      They are not expanded by a shell.
+    required: false
+    default: ''
+  verify-provenance:
+    description: >
+      From v0.4.0 on, check the download's build provenance with the GitHub CLI as well as its
+      SHA-512 sum: it must have been built by this repository's release workflow from the
+      release's tag, on GitHub's runners. Set to false where the GitHub CLI is not installed;
+      any other value keeps the check.
+    required: false
+    default: 'true'
+
+outputs:
+  files-checked:
+    description: The number of files zsherlock checked.
+    value: ${{ steps.check.outputs.files-checked }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install zsherlock
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_VERIFY_PROVENANCE: ${{ inputs.verify-provenance }}
+        GH_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/action/install.sh"
+
+    - name: Check with zsherlock
+      id: check
+      shell: bash
+      env:
+        INPUT_FILES: ${{ inputs.files }}
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_ARGS: ${{ inputs.args }}
+      run: bash "$GITHUB_ACTION_PATH/action/check.sh"
