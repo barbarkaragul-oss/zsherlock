@@ -17,7 +17,9 @@ inputs:
       The files to check, one per line, relative to the workspace. By default the files under
       `path` that git tracks (all files, outside a git work tree) and that zsherlock checks as
       zsh: by their #! line, by their name (.zsh, .zsh-theme, .zshrc and the other startup
-      files) or by a first line of #compdef or #autoload.
+      files) or by a first line of #compdef or #autoload. A file that is zsh only by a
+      `shellcheck shell=` directive, a .shellcheckrc or an -s option in `args` is not found
+      this way: name it here.
     required: false
     default: ''
   path:
@@ -26,8 +28,11 @@ inputs:
     default: '.'
   args:
     description: >
-      More options for zsherlock, separated by spaces, such as "-S warning" or "-e SC1091".
-      They are not expanded by a shell.
+      More options for zsherlock, separated by spaces or line breaks, such as "-S warning" or
+      "-e SC1091". They are not expanded by a shell. The action gives zsherlock the files and
+      the output format, so args cannot hold file names or the options that name files to check
+      or only print something (--files-from, --version, --help, --list-optional).
+      SHELLCHECK_OPTS is not used.
     required: false
     default: ''
   verify-provenance:

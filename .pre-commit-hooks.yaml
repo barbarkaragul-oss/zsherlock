@@ -2,9 +2,12 @@
 # It runs the zsherlock on PATH on the files that zsherlock checks as zsh, chosen by
 # action/zsh-files.sh as the GitHub Action chooses them. pre-commit 4.4.0 renamed
 # `language: script` to unsupported_script; the old name works there and in older releases.
+# pre-commit puts the args before the file names: the `--` ends zsherlock's options, and args
+# that a configuration gives in place of these must end with `--` too.
 - id: zsherlock
   name: zsherlock
   description: Check zsh scripts with zsherlock, an unofficial fork of ShellCheck with zsh support
   entry: action/zsh-files.sh
   language: script
   types: [text]
+  args: [--]

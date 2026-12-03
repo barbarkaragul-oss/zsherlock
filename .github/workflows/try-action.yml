@@ -30,8 +30,13 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+        # The repository that the action downloads from, also in a fork.
         run: |
-          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          tag=$(gh release view --repo barbarkaragul-oss/zsherlock --json tagName --jq .tagName)
+          if ! [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "The newest release of barbarkaragul-oss/zsherlock has no version tag: '$tag'" >&2
+            exit 1
+          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       # From v0.4.0 on, this also checks the download's build provenance.
@@ -77,12 +82,27 @@ jobs:
       - name: The pre-commit hook takes the zsh files and zsherlock's options
         shell: bash
         run: |
-          set -u
+          set -euo pipefail
           python -m pip install --disable-pip-version-check --quiet pre-commit==4.7.0
+          # pre-commit runs the hook with the sh on PATH: on Windows, Git's.
+          if [ "$RUNNER_OS" = Windows ]; then
+            PATH="$(dirname "$(command -v sh)"):$PATH"
+            export PATH
+          fi
+          # pre-commit fetches this commit from the checkout; a branch lets it fetch the commit
+          # even where it cannot ask for the commit alone.
           rev=$(git rev-parse HEAD)
-          hook() {  # the hook's args as YAML, then the files
-            printf '%s\n' 'repos:' "  - repo: '$GITHUB_WORKSPACE'" "    rev: $rev" '    hooks:' \
-              '      - id: zsherlock' "        args: $1" > "$RUNNER_TEMP/hook.yaml"
+          git update-ref refs/heads/zsherlock-hook-test "$rev"
+          hook() {  # the hook's args as JSON, or null for the hook's own, then the files
+            python - "$rev" "$1" > "$RUNNER_TEMP/hook.yaml" <<'PY'
+          import json, os, sys
+          hook = {"id": "zsherlock"}
+          args = json.loads(sys.argv[2])
+          if args is not None:
+              hook["args"] = args
+          repo = {"repo": os.environ["GITHUB_WORKSPACE"], "rev": sys.argv[1], "hooks": [hook]}
+          print(json.dumps({"repos": [repo]}))
+          PY
             shift
             status=0
             python -m pre_commit run --config "$RUNNER_TEMP/hook.yaml" --verbose --files "$@" \
@@ -96,16 +116,17 @@ jobs:
           ok=true
           s=test/action/search
           # -S error lets fault.zsh's warning pass; checkstyle lists each file that was checked.
-          hook '[-S, error, --format=checkstyle]' test/action/fault.zsh "$s/plugin.zsh" \
+          hook '["-S", "error", "--format=checkstyle", "--"]' test/action/fault.zsh "$s/plugin.zsh" \
             "$s/theme.zsh-theme" "$s/.zshrc" "$s/bin/tool" "$s/functions/_tool" "$s/script.sh" "$s/notes.txt"
           want="test/action/fault.zsh $s/.zshrc $s/bin/tool $s/functions/_tool $s/plugin.zsh $s/theme.zsh-theme"
           [ "$status" = 0 ] || { echo "With -S error, the hook ended $status, not 0"; ok=false; }
           [ "$(checked)" = "$want" ] || { echo "The hook checked '$(checked)', not '$want'"; ok=false; }
-          # Without options, the fault fails.
-          hook '[]' test/action/fault.zsh "$s/script.sh"
+          # With the hook's own args, the fault fails, and zsherlock reports it.
+          hook null test/action/fault.zsh "$s/script.sh"
           [ "$status" = 1 ] || { echo "With a fault, the hook ended $status, not 1"; ok=false; }
+          grep -q SC2164 "$RUNNER_TEMP/hook.txt" || { echo "zsherlock did not report the fault"; ok=false; }
           # With a shell named, every file given is checked.
-          hook '[--shell=zsh, --format=checkstyle]' "$s/notes.txt"
+          hook '["--shell=zsh", "--format=checkstyle", "--"]' "$s/notes.txt"
           [ "$(checked)" = "$s/notes.txt" ] || { echo "With --shell=zsh, the hook checked '$(checked)'"; ok=false; }
           $ok
 

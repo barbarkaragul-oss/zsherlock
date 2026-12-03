@@ -23,8 +23,9 @@ The [ShellCheck extension](https://marketplace.visualstudio.com/items?itemName=t
 checks the files that VS Code takes as shell scripts. Those include names ending in `.zsh`,
 `.zsh-theme`, `.zshrc`, `.zshenv`, `.zprofile`, `.zlogin` and `.zlogout`, the names `zshrc`,
 `zshenv`, `zprofile`, `zlogin` and `zlogout`, and files whose first line is a zsh `#!` line. But
-by default the extension skips all those zsh names (`shellcheck.ignorePatterns`). In the user or
-workspace settings, set them to `false`, and point the extension at zsherlock:
+by default the extension skips all those zsh names (`shellcheck.ignorePatterns`), though not a
+file with another name and a zsh `#!` line, such as a script in `bin/`. In the user or workspace
+settings, set them to `false`, and point the extension at zsherlock:
 
     {
       "shellcheck.executablePath": "zsherlock",
@@ -66,8 +67,11 @@ otherwise. Add its ShellCheck linter for them, and run zsherlock there:
       autocmd FileType zsh let b:ale_sh_shellcheck_executable = 'zsherlock'
     augroup END
 
-ALE passes `-s zsh` by itself for a zsh buffer. To run zsherlock for sh and bash buffers too,
-set `g:ale_sh_shellcheck_executable` instead of the autocommand. ALE takes the first version in
+ALE sends the buffer's text with `-s` and the shell that a `shellcheck shell=` directive in the
+first 50 lines names, else the `#!` line, else the file type: `-s zsh` for a zsh buffer, unless
+a directive or the `#!` line names another shell. `let b:ale_sh_shellcheck_dialect = 'zsh'`
+makes it zsh for a buffer. To run zsherlock for sh and bash buffers too, set
+`g:ale_sh_shellcheck_executable` instead of the autocommand. ALE takes the first version in
 `zsherlock --version`, zsherlock's own, for ShellCheck's version; that changes only which of
 ShellCheck's options and output formats it uses, and zsherlock has them all.
 
@@ -88,17 +92,18 @@ choose one. Make a copy of its ShellCheck linter that runs zsherlock as zsh:
     lint.linters.zsherlock = zsherlock
     lint.linters_by_ft.zsh = { 'zsherlock' }
 
-For a buffer with a file on disk, nvim-lint gives zsherlock the file's name, not the buffer's
-text, so zsherlock checks the file as last saved: run the linters after writing, as in
-nvim-lint's own example (`BufWritePost`).
+For a buffer with a file on disk that it can read, nvim-lint gives zsherlock the file's name,
+not the buffer's text, so zsherlock checks the file as last saved: run the linters after
+writing, as in nvim-lint's own example (`BufWritePost`). For other buffers it sends the text.
 
 ## Emacs
 
 Emacs takes the shell of a `sh-mode` buffer from its `#!` line, else from a name with `.zsh`,
-`.zshrc` or `.zshenv`, else from `$SHELL`. So `.zprofile`, `.zlogin` and `.zlogout` are zsh only
-when `$SHELL` is zsh, and Emacs does not open `.zsh-theme` and `#compdef` files in `sh-mode` at
-all. For those, use `M-x sh-mode` and `C-c :` with `zsh`, or the file variables `mode: sh` and
-`sh-shell: zsh`.
+`.zshrc` or `.zshenv`, else from `sh-shell-file`, which is `$SHELL` by default. So `.zprofile`,
+`.zlogin` and `.zlogout` files with no `#!` line are zsh only when `$SHELL` is zsh, and Emacs
+does not open `.zsh-theme` files and completion functions (`#compdef`) with no `#!` line in
+`sh-mode` at all. For those, use `M-x sh-mode` and `C-c :` with `zsh`, or the file variables
+`mode: sh` and `sh-shell: zsh`.
 
 ### Flycheck
 
@@ -120,14 +125,16 @@ for zsh buffers. Define one that does:
         :predicate (lambda () (eq sh-shell 'zsh)))
       (add-to-list 'flycheck-checkers 'sh-zsherlock))
 
-It runs for `sh-mode` buffers whose shell is zsh, in place of Flycheck's `zsh -n` checker.
-`M-x flycheck-verify-setup` shows which checkers run for a buffer.
+It sends the buffer's text, and runs for `sh-mode` buffers whose shell is zsh, in place of
+Flycheck's `zsh -n` checker. To give zsherlock's full path, set
+`flycheck-sh-zsherlock-executable`. `M-x flycheck-verify-setup` shows which checkers run for a
+buffer.
 
 ### Flymake
 
 With `flymake-mode` on, Emacs 29 and later check `sh-mode` buffers with ShellCheck. They pass a
-zsh buffer to ShellCheck as ksh. Run zsherlock with `--shell=zsh` for zsh buffers alone; a later
-`--shell` wins over an earlier one:
+zsh buffer's text to ShellCheck as ksh. Run zsherlock with `--shell=zsh` for zsh buffers alone;
+a later `--shell` wins over an earlier one:
 
     (defun zsherlock-flymake-setup ()
       (if (eq sh-shell 'zsh)

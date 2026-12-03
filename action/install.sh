@@ -2,14 +2,32 @@
 # The GitHub Action's first step: download a zsherlock release for this runner, check it, and
 # put the program on the PATH of the job's later steps. Every archive is checked against the
 # release's SHA-512 sum; from v0.4.0 on also against its build provenance, with the GitHub CLI.
-# Written for bash 3.2 as well (macOS).
+# The program does not run in this step, which has the job's token. Written for bash 3.2 as
+# well (macOS).
 set -euo pipefail
 
 repo=barbarkaragul-oss/zsherlock
 
+# The token is for the GitHub CLI alone.
+unset gh_token
+gh_token=${GH_TOKEN-}
+unset GH_TOKEN
+
 fail() {
     printf '::error title=zsherlock::%s\n' "$1"
     exit 1
+}
+
+# Shows a file with workflow commands off, so that nothing in it can be read as one.
+show() {
+    local token
+    token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n') || token=
+    [[ $token =~ ^[0-9a-f]{32}$ ]] || fail "Could not make a token to turn workflow commands off."
+    echo "::stop-commands::zsherlock-$token"
+    cat "$1"
+    # The line that turns the commands on again must be a line of its own.
+    echo
+    echo "::zsherlock-$token::"
 }
 
 version=${INPUT_VERSION:-}
@@ -17,11 +35,9 @@ if [ -z "$version" ]; then
     # The release that this copy of the action belongs to: its own source names it.
     version=v$(sed -n 's/^zsherlockVersion = "\([0-9][0-9.]*\)"$/\1/p' "$GITHUB_ACTION_PATH/shellcheck.hs")
 fi
-if ! [[ $version =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+if ! [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     fail "The version must be a release tag such as v0.4.0."
 fi
-major=${BASH_REMATCH[1]}
-minor=${BASH_REMATCH[2]}
 
 case "${RUNNER_OS:-}/${RUNNER_ARCH:-}" in
     Linux/X64) target=linux.x86_64 ;;
@@ -40,9 +56,7 @@ else
     archive=zsherlock-$version.$target.tar.gz
 fi
 url=https://github.com/$repo/releases/download/$version/$archive
-dir=$RUNNER_TEMP/zsherlock-$version-$target
-rm -rf "$dir"
-mkdir -p "$dir"
+dir=$(mktemp -d "$RUNNER_TEMP/zsherlock.XXXXXXXX")
 cd "$dir"
 
 echo "Downloading $url"
@@ -65,20 +79,26 @@ if [ "${#want}" != 128 ] || [ "$got" != "$want" ]; then
 fi
 echo "$archive matches its SHA-512 sum."
 
-# Releases before v0.4.0 have no build provenance. Only "false" turns the check off.
-if [ "$major" -gt 0 ] || [ "$minor" -ge 4 ]; then
+# Releases before v0.4.0 have no build provenance. The version is compared as text, so that no
+# number is too large to compare. Only "false" turns the check off.
+if ! [[ $version =~ ^v0+\.0*[0-3]\.[0-9]+$ ]]; then
     if [ "${INPUT_VERIFY_PROVENANCE:-true}" = false ]; then
         echo "Not checking the build provenance: verify-provenance is false."
     else
         command -v gh > /dev/null ||
             fail "The GitHub CLI (gh) is needed to check the build provenance. Install it, or set verify-provenance to false."
-        gh attestation verify "$archive" --repo "$repo" \
+        verified=yes
+        GH_TOKEN=$gh_token gh attestation verify "$archive" --repo "$repo" \
             --signer-workflow "$repo/.github/workflows/build.yml" \
-            --source-ref "refs/tags/$version" --deny-self-hosted-runners ||
+            --source-ref "refs/tags/$version" --deny-self-hosted-runners \
+            --predicate-type https://slsa.dev/provenance/v1 > verify.txt 2>&1 || verified=
+        show verify.txt
+        [ -n "$verified" ] ||
             fail "$archive has no valid build provenance from $repo's release workflow for $version."
         echo "$archive was built on GitHub's runners by $repo's release workflow from $version."
     fi
 fi
+unset gh_token
 
 if [ "$target" = windows.x86_64 ]; then
     mkdir bin
@@ -89,11 +109,16 @@ if [ "$target" = windows.x86_64 ]; then
         7z x -y -obin "$archive" > /dev/null || fail "Could not unpack $archive."
     fi
     bin=$dir/bin
+    executable=$bin/zsherlock.exe
 else
     tar -xzf "$archive" || fail "Could not unpack $archive."
     bin=$dir/zsherlock-$version
+    executable=$bin/zsherlock
 fi
-"$bin/zsherlock" --version
+if ! [ -f "$executable" ] || ! [ -x "$executable" ]; then
+    fail "$archive does not hold the zsherlock program where it should."
+fi
+echo "zsherlock $version is in $bin."
 
 # GITHUB_PATH takes the folder in the system's own form.
 if command -v cygpath > /dev/null; then

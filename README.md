@@ -98,10 +98,13 @@ anything at or above the severity it is given (`-S`, all of them by default).
 The inputs, all optional:
 
 - `files`: the files to check, one per line, instead of the search. The search does not
-  find a file that is zsh only by a `# shellcheck shell=zsh` directive or a
-  `.shellcheckrc`: name such a file here.
+  find a file that is zsh only by a `# shellcheck shell=zsh` directive, a `.shellcheckrc`
+  or an `-s` option in `args`: name such a file here.
 - `path`: the folder or file to search, `.` by default.
-- `args`: more zsherlock options, such as `-S warning` or `-e SC1091`, split at spaces.
+- `args`: more zsherlock options, such as `-S warning` or `-e SC1091`, split at spaces and
+  line breaks. The action gives zsherlock the files and the output format, so `args` cannot
+  name files or hold `--files-from`, `--version`, `--help` or `--list-optional`.
+  `SHELLCHECK_OPTS` is not used.
 - `version`: the release to run, by default the action's own: `@v0.4.0` runs v0.4.0.
 - `verify-provenance`: `true` by default. The check needs the GitHub CLI, which GitHub's
   runners have; set it to `false` on a runner without it.
@@ -114,23 +117,26 @@ that a later change to the tag cannot change the action, give its full commit in
 ### With pre-commit
 
 From v0.4.0 on, this repository is also a hook for [pre-commit](https://pre-commit.com/). It
-runs the zsherlock on your `PATH` (install it as above) on the files that zsherlock checks as
-zsh, chosen as the GitHub Action chooses them:
+runs the zsherlock on your `PATH` (install it as above) on those of pre-commit's text files
+that zsherlock checks as zsh, found by the same rules as the GitHub Action's search:
 
     repos:
       - repo: https://github.com/barbarkaragul-oss/zsherlock
         rev: v0.4.0
         hooks:
           - id: zsherlock
-            args: [-S, warning]
+            args: [-S, warning, --]
 
-`rev` is the version of the hook, not of the program. `args`, if you give them, are zsherlock's
-options. With a shell among them, the hook checks every file that pre-commit gives it, as that
-shell, so choose the files yourself, as for autoload functions with no `#!` line:
+`rev` is the version of the hook, not of the program. pre-commit puts the hook's `args` before
+the file names, so `args`, if you give them, are zsherlock's options, each with its value, and
+then `--`, which ends them. Without the `--`, or with something in `args` that is not an
+option for checking, such as a file name or `--version`, the hook stops with a message. With a
+shell among the options, the hook checks every file that pre-commit gives it, as that shell,
+so choose the files yourself, as for autoload functions with no `#!` line:
 
           - id: zsherlock
             files: ^functions/
-            args: [--shell=zsh]
+            args: [--shell=zsh, --]
 
 The hook is a POSIX `sh` script. On Windows it needs Git's `sh`: Git for Windows puts it on
 `PATH` when it runs the hook for `git commit`, but to call `pre-commit run` from PowerShell or
