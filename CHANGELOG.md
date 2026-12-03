@@ -4,10 +4,11 @@ chosen by the same rule as halves A and B, and labelled by Claude and Codex
 without seeing each other's labels). bash and sh output is the same as before.
 
 ### Added
-- Each binary archive of a release has a signed build provenance attestation.
+- The release workflow signs a build provenance attestation for each binary
+  archive that it builds.
   `gh attestation verify FILE -R barbarkaragul-oss/zsherlock --signer-workflow
   barbarkaragul-oss/zsherlock/.github/workflows/build.yml --source-ref
-  refs/tags/TAG` checks that the file was built by the release workflow from
+  refs/tags/TAG` checks that the file was built by the release workflow for
   that tag (README, Install)
 
 ### Fixed
@@ -49,9 +50,11 @@ without seeing each other's labels). bash and sh output is the same as before.
   or `ZSH_THEME` (SC2034)
 - The release workflow makes its draft through GitHub's API, goes on with the
   release that the API returns, and keeps the draft's ID as an artifact of the
-  run, so that a job that is run again uploads to the same draft. For v0.3.0
-  it stopped with "Could not find the new draft": the list of releases left
-  the new draft out, and the release was finished by hand
+  run before it uploads anything, so that a job that is run again uploads to
+  the same draft. Without a kept ID and with no release listed for the tag, it
+  makes a draft only if no earlier attempt of the run can have made one. For
+  v0.3.0 it stopped with "Could not find the new draft": the list of releases
+  left the new draft out, and the release was finished by hand
 
 ## zsherlock v0.3.0
 Far fewer false alarms in zsh code, and far less memory for all shells: the

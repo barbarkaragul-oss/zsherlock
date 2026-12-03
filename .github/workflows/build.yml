@@ -243,12 +243,15 @@ jobs:
     name: Draft the release
     # Only for version tags such as v0.1.0, and only when every test run passed and the
     # programs worked on each system they are tried on. The job makes a draft; a person
-    # checks it and publishes it on GitHub.
+    # checks it and publishes it on GitHub. The release script finds this job and its step
+    # "Find or make the draft release" in the run's earlier attempts by these names.
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [package_binary, run_tests, try_programs]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # To read the jobs of this run's earlier attempts before making a draft.
+      actions: read
       # For the build provenance: id-token to sign it through Sigstore, attestations to
       # keep it on GitHub.
       id-token: write
@@ -340,8 +343,8 @@ jobs:
 
       - name: Attest where the archives were built
         # A signed SLSA build provenance statement for each binary archive that the step
-        # before checked (not for the .sha512sum files), kept by GitHub and in Sigstore's
-        # public log. README's Install section shows the command that checks one.
+        # before checked (not for the .sha512sum files). README's Install section shows the
+        # command that checks one.
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: ${{ steps.validate.outputs.archive_paths }}
@@ -441,11 +444,41 @@ jobs:
             return missing;
           }
 
-          function makeDraft() {
-            if (process.env.GITHUB_RUN_ATTEMPT !== '1') {
-              console.log(`::warning::No kept ID and no listed release for ${tag}. If an earlier ` +
-                          'attempt made a draft, delete the one without all assets before publishing.');
+          // Before a new draft: no earlier attempt of this run can have made one. An attempt can
+          // have, unless its release job did not start (a job that it needs failed), ran no step,
+          // or skipped the step that makes drafts (a step before it failed). The job and the step
+          // are found by their names.
+          function checkEarlierAttempts() {
+            const { GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: attempt } = process.env;
+            if (!/^[1-9][0-9]*$/.test(attempt ?? '') || !Number.isSafeInteger(Number(attempt))) {
+              throw new Error(`${attempt} is not a run attempt`);
             }
+            if (!/^[1-9][0-9]*$/.test(runId ?? '')) throw new Error(`${runId} is not a run ID`);
+            for (let earlier = 1; earlier < Number(attempt); earlier++) {
+              const responses = api('--paginate', '--slurp',
+                                    `${repo}/actions/runs/${runId}/attempts/${earlier}/jobs?per_page=100`);
+              if (!Array.isArray(responses) || !responses.length ||
+                  responses.some(page => !Array.isArray(page?.jobs))) {
+                throw new Error(`Could not read the jobs of attempt ${earlier}`);
+              }
+              for (const job of responses.flatMap(page => page.jobs)) {
+                if (job.name !== 'Draft the release') continue;
+                const steps = Array.isArray(job.steps) ? job.steps : null;
+                const select = steps?.find(step => step.name === 'Find or make the draft release');
+                const madeNothing = job.status === 'completed' && (job.conclusion === 'skipped' ||
+                  steps?.length === 0 || (select?.status === 'completed' && select.conclusion === 'skipped'));
+                if (!madeNothing) {
+                  throw new Error(`Attempt ${earlier} of this run may have made a draft for ${tag} that ` +
+                                  'the list of releases leaves out. If its log shows "Made draft", run ' +
+                                  'the job again once that draft is listed; if not, make a draft for ' +
+                                  `${tag} by hand and run the job again.`);
+                }
+              }
+            }
+          }
+
+          function makeDraft() {
+            checkEarlierAttempts();
             const url = `https://github.com/${repository}/blob/${tag}`;
             const notes = 'zsherlock is an unofficial fork of ShellCheck with zsh support. ' +
               'What it changes, how it was measured, who made it and its known limitations: ' +
@@ -465,10 +498,9 @@ jobs:
           }
 
           // The first step: the draft whose ID an earlier attempt of this run kept, else the
-          // release that the list shows for the tag, else a new draft. Its ID is kept before
-          // anything is uploaded. If an earlier attempt failed after making a draft but before
-          // keeping its ID, and the list leaves that draft out, this makes a second one, with
-          // the warning in makeDraft.
+          // release that the list shows for the tag, else a new draft, made only when no earlier
+          // attempt can have made one (checkEarlierAttempts). Its ID is kept before anything is
+          // uploaded: if the next step cannot keep it, the job stops.
           function selectRelease() {
             verifyTag();
             if (fs.existsSync(recordPath)) {
@@ -541,14 +573,14 @@ jobs:
           node "$RUNNER_TEMP/zsherlock-release.cjs" select
 
       - name: Keep the draft's ID for a job that is run again
+        # If the ID cannot be kept, or an earlier attempt kept one that could not be restored,
+        # the job stops here, before anything is uploaded to the draft.
         if: steps.draft.outputs.record == 'new'
-        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: zsherlock-release-record
           path: ${{ runner.temp }}/zsherlock-release/record.json
           if-no-files-found: error
-          overwrite: true
 
       - name: Upload and check the release assets
         env:
