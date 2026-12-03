@@ -578,6 +578,12 @@ zshMayRunCommandBuiltin root = any enables (zshScriptOptionChanges root) ||
 zshLegacySets root = Set.fromList [name | ZshSetOption name <- changes]
   where
     changes = zshScriptOptionChanges root ++ execWriter (doAnalysis (tell . legacyChange) root)
+    -- The name after `builtin` or `command` is kept twice on purpose: this is
+    -- how 0.3.0 read such a command. It took the name after the wrapper, but
+    -- the arguments with the name still in front, so `builtin set -e` was read
+    -- as `set set -e` and set nothing. With `cmd:args`, a late `builtin set -e`
+    -- would count for the whole file and hide SC2164 for a `cd` before it
+    -- (prop_checkUncheckedCdZshLaterBuiltinErrexit).
     legacyChange t@(T_SimpleCommand id prefix (wrapper:cmd:args))
         | getLiteralString wrapper `elem` [Just "builtin", Just "command"] =
             zshCommandOptionChanges (T_SimpleCommand id prefix (cmd:cmd:args))
