@@ -3879,6 +3879,9 @@ prop_readCaseClause3 = isOk readCaseClause "case foo\n in * ) echo bar & ;; esac
 prop_readCaseClause4 = isOk readCaseClause "case foo\n in *) echo bar ;& bar) foo; esac"
 prop_readCaseClause5 = isOk readCaseClause "case foo\n in *) echo bar;;& foo) baz;; esac"
 prop_readCaseClause6 = isOk readCaseClause "case foo\n in if) :;; done) :;; esac"
+-- zsh ends a case that starts with { at esac too
+prop_readZshBracedCaseEsac = isOk readScript "#!/bin/zsh\nif true; then\n  case $OSTYPE {\n    darwin*) echo mac ;;\n    *) echo other ;;\n  esac\nfi\necho after"
+prop_readBashBracedCaseEsac = isNotOk readScript "#!/bin/bash\ncase $x { a) echo ;; esac"
 readCaseClause = called "case expression" $ do
     start <- startSpan
     g_Case
@@ -3897,16 +3900,17 @@ readCaseClause = called "case expression" $ do
         list <- readCaseList (void g_Esac)
         g_Esac <|> fail "Expected 'esac' to close the case statement"
         return list
-    -- zsh: `case word { pattern) list ;; }`
+    -- zsh: `case word { pattern) list ;; }`. zsh takes esac as its end too.
     readZshBracedCase = do
         zshOnly
         char '{'
         allspacing
         skipZshEmptyCommands
-        list <- readCaseList (void $ char '}')
-        char '}' <|> fail "Expected } to close the case statement"
+        list <- readCaseList bracedCaseEnd
+        bracedCaseEnd <|> fail "Expected } to close the case statement"
         spacing
         return list
+    bracedCaseEnd = void (char '}') <|> void g_Esac
 
 readCaseList caseEnd = many (readCaseItem caseEnd)
 

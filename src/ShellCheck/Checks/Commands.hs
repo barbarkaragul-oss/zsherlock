@@ -439,6 +439,16 @@ prop_checkGrepSendsPipefailN7 = verifyNot checkGrepSendsPipefail "set -o pipefai
 prop_checkGrepSendsPipefailN8 = verifyNot checkGrepSendsPipefail "set -o pipefail; cmd1 | grep -eq pattern"
 prop_checkGrepSendsPipefailN9 = verifyNot checkGrepSendsPipefail "set -o pipefail; cmd1 | grep --regexp -q"
 prop_checkGrepSendsPipefailN10 = verifyNot checkGrepSendsPipefail "set -o pipefail; cmd1 | grep -- -q"
+-- zsh: pipefail set in a function that keeps its options local holds only there
+prop_checkGrepSendsPipefailZsh1 = verifyNot checkGrepSendsPipefail "#!/bin/zsh\nf() { setopt local_options pipe_fail; }\ncmd1 | grep -q pattern"
+prop_checkGrepSendsPipefailZsh2 = verify checkGrepSendsPipefail "#!/bin/zsh\nf() { setopt local_options pipe_fail; cmd1 | grep -q pattern; }"
+prop_checkGrepSendsPipefailZsh3 = verify checkGrepSendsPipefail "#!/bin/zsh\nf() { setopt local_options pipe_fail; g; }\ng() { cmd1 | grep -q pattern; }"
+prop_checkGrepSendsPipefailZsh4 = verifyNot checkGrepSendsPipefail "#!/bin/zsh\nf() { setopt local_options pipe_fail; g; }\ng() { emulate -L zsh; cmd1 | grep -q pattern; }"
+prop_checkGrepSendsPipefailZshLateEmulate = verify checkGrepSendsPipefail "#!/bin/zsh\nf() { setopt localoptions pipefail; g; }\ng() { producer | grep -q pattern; emulate -L zsh; }\nf"
+prop_checkGrepSendsPipefailZshLeaked = verify checkGrepSendsPipefail "#!/bin/zsh\nf() { setopt localoptions pipefail; unsetopt localoptions; }\nf\nproducer | grep -q pattern"
+prop_checkGrepSendsPipefailZshNested = verify checkGrepSendsPipefail "#!/bin/zsh\nf() { setopt localoptions; g() { setopt pipefail; }; }\nf; g\nproducer | grep -q pattern"
+prop_checkGrepSendsPipefailZshPosixBuiltin = verify checkGrepSendsPipefail "#!/bin/zsh\nsetopt posixbuiltins\ncommand setopt pipefail\nproducer | grep -q pattern"
+prop_checkGrepSendsPipefailZshExternalSetopt = verifyNot checkGrepSendsPipefail "#!/bin/zsh\ncommand setopt pipefail\nproducer | grep -q pattern"
 
 checkGrepSendsPipefail = CommandCheck (Basename "grep") checkGrepSendsPipefailImpl
 
@@ -450,7 +460,7 @@ checkFgrepSendsPipefail = CommandCheck (Basename "fgrep") checkGrepSendsPipefail
 
 -- Catches occurrences of "grep -q" and variants, such as "-m" or "-L", inside of pipes under pipefail.
 checkGrepSendsPipefailImpl cmd = do
-    pipefail <- asks hasPipefail
+    pipefail <- asks (`hasPipefailAt` cmd)
     astPath <- getPathM cmd
     sequence_ $ do
         guard pipefail
@@ -1102,6 +1112,9 @@ prop_checkAliasesUsesArgsZshCallOutsideFunction = verify checkAliasesUsesArgs
     "#!/bin/zsh\nalias a='f() { print -- \"$1\"; }; f \"$1\"'"
 prop_checkAliasesUsesArgsZshAnonymousArguments = verify checkAliasesUsesArgs
     "#!/bin/zsh\nalias a='() { print -- \"$1\"; } \"$1\"'"
+-- A global alias can start with an operator
+prop_checkAliasesUsesArgsZshGlobalPipe1 = verifyNot checkAliasesUsesArgs "#!/bin/zsh\nalias -g A2='| awk \"{print \\$2}\"'"
+prop_checkAliasesUsesArgsZshGlobalPipe2 = verify checkAliasesUsesArgs "#!/bin/zsh\nalias -g X='| xargs echo $1'"
 checkAliasesUsesArgs = CommandCheck (Exactly "alias") (mapM_ checkArg . arguments)
   where
     re = mkRegex "\\$\\{?[0-9*@]"
@@ -1114,7 +1127,8 @@ checkAliasesUsesArgs = CommandCheck (Exactly "alias") (mapM_ checkArg . argument
             _ -> return ()
 
     usesCallerArgs code = fromMaybe True $ do
-        script <- parseZshFragment code
+        -- as in alias -g L='| less'
+        script <- parseZshFragment code `mplus` parseZshFragment ("true " ++ code)
         let parents = getParentTree script
             usesArgs t@(T_DollarBraced _ _ body) =
                 let ref = getBracedReference $ concat $ oversimplify body
