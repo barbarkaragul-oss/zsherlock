@@ -3,6 +3,11 @@ The causes of false alarms that a new set of 40 zsh projects showed (set C,
 chosen by the same rule as halves A and B, and labelled by Claude and Codex
 without seeing each other's labels). bash and sh output is the same as before.
 
+### Added
+- Each release archive has a signed build provenance attestation. `gh
+  attestation verify FILE -R barbarkaragul-oss/zsherlock` checks that the file
+  was built by this repository's workflow from the tagged commit
+
 ### Fixed
 - zsh: an option that a function turns on after `setopt local_options` or
   `emulate -L` holds only in that function and in the functions of the file
@@ -40,6 +45,10 @@ without seeing each other's labels). bash and sh output is the same as before.
 - zsh: `DEFAULT_USER` is a setting that the agnoster and Powerlevel9k/10k
   prompts read, in a script that sets one of them up with `POWERLEVEL9K_*`
   or `ZSH_THEME` (SC2034)
+- The release workflow makes its draft through GitHub's API and goes on with
+  the release that the API returns. For v0.3.0 it stopped with "Could not find
+  the new draft": the list of releases left the new draft out, and the release
+  was finished by hand
 
 ## zsherlock v0.3.0
 Far fewer false alarms in zsh code, and far less memory for all shells: the

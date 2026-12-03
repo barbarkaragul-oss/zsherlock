@@ -249,6 +249,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # For the build provenance: id-token to sign it through Sigstore, attestations to
+      # keep it on GitHub.
+      id-token: write
+      attestations: write
     concurrency:
       group: zsherlock-release-${{ github.ref }}
       cancel-in-progress: false
@@ -331,6 +335,17 @@ jobs:
           });
           JS
 
+      - name: Attest where the archives were built
+        # A signed SLSA build provenance statement for each archive, kept by GitHub and in
+        # Sigstore's public log. `gh attestation verify FILE -R barbarkaragul-oss/zsherlock`
+        # checks that FILE was built by this workflow from the tagged commit.
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            deploy/zsherlock-${{ github.ref_name }}.zip
+            deploy/zsherlock-${{ github.ref_name }}.*.tar.xz
+            deploy/zsherlock-${{ github.ref_name }}.*.tar.gz
+
       - name: Create or resume the draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -367,7 +382,8 @@ jobs:
           }
 
           function findRelease() {
-            // The authenticated list includes drafts. An API failure stops the job.
+            // The authenticated list includes drafts, though not always a new one (see
+            // releaseAssets). An API failure stops the job.
             const matches = pages(`${repo}/releases`).filter(release => release.tag_name === tag);
             if (matches.length > 1) throw new Error(`More than one release uses ${tag}`);
             return matches[0];
@@ -405,18 +421,20 @@ jobs:
               const notes = 'zsherlock is an unofficial fork of ShellCheck with zsh support. ' +
                 'What it changes, how it was measured, who made it and its known limitations: ' +
                 `${url}/README.md and ${url}/CHANGELOG.md`;
-              execFileSync('gh', [
-                'release', 'create', tag, '--repo', repository, '--verify-tag', '--target', commit,
-                '--draft', '--title', `zsherlock ${tag}`, '--notes', notes,
-              ], { stdio: 'inherit' });
-              // A new release can take a few seconds to appear in the list: the first run
-              // of v0.1.0 stopped here. Look again for up to half a minute.
-              release = findRelease();
-              for (let attempt = 1; !release && attempt <= 10; attempt++) {
-                execFileSync('sleep', ['3']);
-                release = findRelease();
+              // Make the draft through the API and go on with the release it returns. The list
+              // of releases can leave a new draft out: both runs of v0.3.0 made one and then
+              // stopped with "Could not find the new draft", and neither draft ever appeared in
+              // the list. So a run that is started again may make a second draft; delete the
+              // one without assets before publishing.
+              release = api(
+                '--method', 'POST', `${repo}/releases`,
+                '-f', `tag_name=${tag}`, '-f', `target_commitish=${commit}`,
+                '-f', `name=zsherlock ${tag}`, '-f', `body=${notes}`, '-F', 'draft=true',
+              );
+              if (release.tag_name !== tag || release.draft !== true) {
+                throw new Error(`The new release for ${tag} is not a draft of that tag`);
               }
-              if (!release) throw new Error(`Could not find the new draft for ${tag}`);
+              console.log(`Made the draft ${release.html_url}`);
             }
 
             const missing = missingAssets(release.id);

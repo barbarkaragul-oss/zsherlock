@@ -36,7 +36,13 @@ page: Linux (x86_64, aarch64, armv6hf, riscv64), macOS (x86_64, aarch64) and Win
 Each binary archive contains the `zsherlock` program, its man page and the license, and has
 its checksum next to it in a `.sha512sum` file.
 
-The programs have no certificate-based signatures.
+From v0.4.0 on, each archive also has a signed build provenance attestation. With the
+[GitHub CLI](https://cli.github.com/), this checks that the file was built by this
+repository's workflow from the tagged commit:
+
+    gh attestation verify zsherlock-v0.4.0.linux.x86_64.tar.xz -R barbarkaragul-oss/zsherlock
+
+The programs themselves have no code-signing certificates from Microsoft or Apple.
 - On one Windows 11 PC, Norton 360 held zsherlock v0.2.0 for analysis before first launch.
   No malware verdict was reported.
 - On macOS, browser downloads typically carry quarantine metadata, which can trigger
