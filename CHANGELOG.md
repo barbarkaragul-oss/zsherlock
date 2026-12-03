@@ -14,6 +14,11 @@ without seeing each other's labels). bash and sh output is the same as before.
   release, checks its SHA-512 sum and its build provenance, and runs it on the
   files of the repository that zsherlock checks as zsh, with the warnings as
   annotations (README, In a GitHub workflow)
+- A pre-commit hook, `id: zsherlock`: it runs the zsherlock on `PATH` on the
+  files that zsherlock checks as zsh, chosen as the GitHub Action chooses them
+  (README, With pre-commit)
+- doc/editors.md: how to run zsherlock from VS Code's ShellCheck extension, ALE,
+  nvim-lint, Flycheck and Emacs's Flymake, checked against their sources
 
 ### Fixed
 - zsh: an option that a function turns on after `setopt local_options` or

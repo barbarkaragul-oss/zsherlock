@@ -76,8 +76,8 @@ ShellCheck's documentation of each warning applies, for example
 For compatibility, zsherlock reads `# shellcheck disable=...` directives, `.shellcheckrc`
 files and `SHELLCHECK_OPTS` like ShellCheck does. The second line of `zsherlock --version` is
 ShellCheck's `version:` line, with the version of ShellCheck that zsherlock is built on.
-Editor plugins that let you choose the ShellCheck program and read that line can use
-zsherlock: point the setting at `zsherlock`.
+Editor plugins for ShellCheck can run zsherlock in its place: [doc/editors.md](doc/editors.md)
+has the settings for VS Code, ALE, nvim-lint, Flycheck and Emacs's Flymake.
 
 ### In a GitHub workflow
 
@@ -110,6 +110,31 @@ The output `files-checked` is the number of files checked. Where there are many 
 GitHub shows only some of them as annotations; the step's log lists them all. To be sure
 that a later change to the tag cannot change the action, give its full commit instead of
 `v0.4.0`, as this repository does with the actions it uses.
+
+### With pre-commit
+
+From v0.4.0 on, this repository is also a hook for [pre-commit](https://pre-commit.com/). It
+runs the zsherlock on your `PATH` (install it as above) on the files that zsherlock checks as
+zsh, chosen as the GitHub Action chooses them:
+
+    repos:
+      - repo: https://github.com/barbarkaragul-oss/zsherlock
+        rev: v0.4.0
+        hooks:
+          - id: zsherlock
+            args: [-S, warning]
+
+`rev` is the version of the hook, not of the program. `args`, if you give them, are zsherlock's
+options. With a shell among them, the hook checks every file that pre-commit gives it, as that
+shell, so choose the files yourself, as for autoload functions with no `#!` line:
+
+          - id: zsherlock
+            files: ^functions/
+            args: [--shell=zsh]
+
+The hook is a POSIX `sh` script. On Windows it needs Git's `sh`: Git for Windows puts it on
+`PATH` when it runs the hook for `git commit`, but to call `pre-commit run` from PowerShell or
+Command Prompt, add Git's `usr\bin` folder to `PATH`.
 
 ## How good it is
 

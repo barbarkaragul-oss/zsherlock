@@ -10,63 +10,10 @@ list=$RUNNER_TEMP/zsherlock-files.txt
 out=$RUNNER_TEMP/zsherlock-output.txt
 : > "$list"
 
-# Whether zsherlock checks the file as zsh, decided the way zsherlock decides when no -s option,
-# `shellcheck shell=` directive or .shellcheckrc names the shell (src/ShellCheck/Parser.hs and
-# Data.hs): by the shell that the #! line names; else by the file's name; else by a first line of
-# #compdef or #autoload.
-is_zsh() {
-    local file=$1 first='' shell='' i n
-    local -a words
-    IFS= read -r first < "$file" 2> /dev/null || [ -n "$first" ] || first=
-    first=${first#$'\xEF\xBB\xBF'}
-    first=${first%$'\r'}
-    if [ "${first#'#!'}" != "$first" ]; then
-        read -r -a words <<< "${first#'#!'}"
-        n=${#words[@]}
-        shell=${words[0]-}
-        shell=${shell##*/}
-        if [ "$shell" = env ]; then
-            # What env runs: the first word after its options and its NAME=value settings.
-            case ${words[1]-} in
-                -S?*) words[1]=${words[1]#-S} ;;
-                --split-string=?*) words[1]=${words[1]#--split-string=} ;;
-            esac
-            i=1
-            while [ "$i" -lt "$n" ] && [ "${words[$i]#-}" != "${words[$i]}" ]; do i=$((i + 1)); done
-            while [ "$i" -lt "$n" ] && [ "${words[$i]#*=}" != "${words[$i]}" ]; do i=$((i + 1)); done
-            shell=${words[$i]-}
-        elif [ "$shell" = busybox ] && [ "$n" -gt 1 ]; then
-            shell=${words[1]##*/}
-            case $shell in
-                sh | ash) shell="busybox $shell" ;;
-            esac
-        fi
-        case $shell in
-            zsh | zsh-?*) return 0 ;;
-            # zshdb or zshell is not zsh, and zsherlock does not check such a file at all.
-            zsh*[!0-9.]*) return 1 ;;
-            # zsh5 or zsh5.9
-            zsh?*) return 0 ;;
-            sh | bash | bats | busybox | 'busybox sh' | 'busybox ash' | dash | ash | ksh | ksh88 | ksh93 | oksh) return 1 ;;
-            # A shell such as bash5 that zsherlock knows only by the start of its name: by the
-            # file's name, as other unknown programs are.
-            sh* | ash* | dash* | 'busybox sh'* | bash* | bats* | ksh* | oksh*) ;;
-            # Not a shell, and zsherlock does not check the file.
-            awk* | csh* | expect* | fish* | perl* | python* | ruby* | tcsh*) return 1 ;;
-        esac
-    fi
-    case $file in
-        *.zsh | *.zsh-theme | *.zshenv | *.zprofile | *.zshrc | *.zlogin | *.zlogout) return 0 ;;
-        *.ksh | *.bash | *.bats | *.dash | *.envrc) return 1 ;;
-    esac
-    case ${file##*/} in
-        zshenv | zprofile | zshrc | zlogin | zlogout) return 0 ;;
-    esac
-    case $first in
-        '#compdef' | '#compdef'[[:blank:]]* | '#autoload' | '#autoload'[[:blank:]]*) return 0 ;;
-    esac
-    return 1
-}
+# is_zsh FILE: whether zsherlock checks the file as zsh. The pre-commit hook runs the same file.
+zf_library=yes
+# shellcheck source=SCRIPTDIR/zsh-files.sh
+. "$GITHUB_ACTION_PATH/action/zsh-files.sh"
 
 count=0
 if [ -n "${INPUT_FILES:-}" ]; then

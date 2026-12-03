@@ -1,9 +1,9 @@
 name: Try the GitHub Action
 
-# The action in action.yml, as a user's workflow runs it, on each system GitHub has a runner for.
-# It downloads published releases (the newest, and v0.3.0 for fixed results), so a pull request
-# can try it before a new release exists. Like try_programs, not for pushes to other branches:
-# their pull requests run it.
+# The action in action.yml, as a user's workflow runs it, on each system GitHub has a runner for,
+# and the pre-commit hook. It downloads published releases (the newest, and v0.3.0 for fixed
+# results), so a pull request can try it before a new release exists. Like try_programs, not for
+# pushes to other branches: their pull requests run it.
 on: [push, pull_request]
 
 permissions:
@@ -66,6 +66,48 @@ jobs:
         with:
           version: v0.3.0
           path: test/action/search
+
+      # The pre-commit hook in .pre-commit-hooks.yaml, as pre-commit runs it from this commit,
+      # with the zsherlock that the steps above put on PATH.
+      - name: Set up Python for pre-commit
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: The pre-commit hook takes the zsh files and zsherlock's options
+        shell: bash
+        run: |
+          set -u
+          python -m pip install --disable-pip-version-check --quiet pre-commit==4.7.0
+          rev=$(git rev-parse HEAD)
+          hook() {  # the hook's args as YAML, then the files
+            printf '%s\n' 'repos:' "  - repo: '$GITHUB_WORKSPACE'" "    rev: $rev" '    hooks:' \
+              '      - id: zsherlock' "        args: $1" > "$RUNNER_TEMP/hook.yaml"
+            shift
+            status=0
+            python -m pre_commit run --config "$RUNNER_TEMP/hook.yaml" --verbose --files "$@" \
+              > "$RUNNER_TEMP/hook.txt" 2>&1 || status=$?
+            cat "$RUNNER_TEMP/hook.txt"
+          }
+          checked() {  # the files that the checkstyle output lists, sorted
+            grep -o "<file name='[^']*'" "$RUNNER_TEMP/hook.txt" | sed "s/^<file name='//; s/'\$//" |
+              LC_ALL=C sort | paste -s -d ' ' -
+          }
+          ok=true
+          s=test/action/search
+          # -S error lets fault.zsh's warning pass; checkstyle lists each file that was checked.
+          hook '[-S, error, --format=checkstyle]' test/action/fault.zsh "$s/plugin.zsh" \
+            "$s/theme.zsh-theme" "$s/.zshrc" "$s/bin/tool" "$s/functions/_tool" "$s/script.sh" "$s/notes.txt"
+          want="test/action/fault.zsh $s/.zshrc $s/bin/tool $s/functions/_tool $s/plugin.zsh $s/theme.zsh-theme"
+          [ "$status" = 0 ] || { echo "With -S error, the hook ended $status, not 0"; ok=false; }
+          [ "$(checked)" = "$want" ] || { echo "The hook checked '$(checked)', not '$want'"; ok=false; }
+          # Without options, the fault fails.
+          hook '[]' test/action/fault.zsh "$s/script.sh"
+          [ "$status" = 1 ] || { echo "With a fault, the hook ended $status, not 1"; ok=false; }
+          # With a shell named, every file given is checked.
+          hook '[--shell=zsh, --format=checkstyle]' "$s/notes.txt"
+          [ "$(checked)" = "$s/notes.txt" ] || { echo "With --shell=zsh, the hook checked '$(checked)'"; ok=false; }
+          $ok
 
       - name: Check what the steps did
         shell: bash
