@@ -3,8 +3,8 @@ name: Build zsherlock
 # Run this workflow every time a new commit pushed to your repository
 on: [push, pull_request]
 
-# Every action is pinned to the commit its version tag pointed at on 29 Nov 2026;
-# Dependabot proposes updates.
+# Every action is pinned to the full commit that its version tag pointed at when it was
+# added or updated; Dependabot proposes updates.
 
 # Read-only unless a job asks for more; only the release job writes.
 permissions:
@@ -243,12 +243,19 @@ jobs:
     name: Draft the release
     # Only for version tags such as v0.1.0, and only when every test run passed and the
     # programs worked on each system they are tried on. The job makes a draft; a person
-    # checks it and publishes it on GitHub.
+    # checks it and publishes it on GitHub. The release script finds this job and its step
+    # "Find or make the draft release" in the run's earlier attempts by these names.
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [package_binary, run_tests, try_programs]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # To read the jobs of this run's earlier attempts before making a draft.
+      actions: read
+      # For the build provenance: id-token to sign it through Sigstore, attestations to
+      # keep it on GitHub.
+      id-token: write
+      attestations: write
     concurrency:
       group: zsherlock-release-${{ github.ref }}
       cancel-in-progress: false
@@ -321,7 +328,10 @@ jobs:
             for (const name of expected) {
               assets[name] = 'sha256:' + await digest(join('deploy', name), 'sha256');
             }
-            fs.appendFileSync(process.env.GITHUB_OUTPUT, `assets=${JSON.stringify(assets)}\n`);
+            // The attestation's subjects: the binary archives, by these exact paths.
+            const paths = archives.map(name => join('deploy', name)).join('\n');
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `assets=${JSON.stringify(assets)}\n` +
+                              `archive_paths<<ZSHERLOCK_ARCHIVES\n${paths}\nZSHERLOCK_ARCHIVES\n`);
             console.log(`Validated ${expected.size} assets for ${tag}`);
           }
 
@@ -331,20 +341,41 @@ jobs:
           });
           JS
 
-      - name: Create or resume the draft release
+      - name: Attest where the archives were built
+        # A signed SLSA build provenance statement for each binary archive that the step
+        # before checked (not for the .sha512sum files). README's Install section shows the
+        # command that checks one.
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ steps.validate.outputs.archive_paths }}
+          push-to-registry: false
+
+      - name: Restore the ID of a draft that an earlier attempt made
+        # The list of releases can leave a new draft out, so the draft's ID is kept as an
+        # artifact of this run, and a job that is run again goes on with the same draft.
+        if: github.run_attempt != '1'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: zsherlock-release-record
+          path: ${{ runner.temp }}/zsherlock-release
+
+      - name: Find or make the draft release
+        id: draft
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           PACKAGED_COMMIT: ${{ needs.package_binary.outputs.commit }}
-          EXPECTED_ASSETS: ${{ steps.validate.outputs.assets }}
         run: |
-          node - <<'JS'
+          cat > "$RUNNER_TEMP/zsherlock-release.cjs" <<'JS'
           const { execFileSync } = require('node:child_process');
+          const fs = require('node:fs');
           const { join } = require('node:path');
 
           const { GITHUB_REPOSITORY: repository, PACKAGED_COMMIT: commit, TAG: tag } = process.env;
           const repo = `repos/${repository}`;
-          const assets = new Map(Object.entries(JSON.parse(process.env.EXPECTED_ASSETS)));
+          const recordDir = join(process.env.RUNNER_TEMP, 'zsherlock-release');
+          const recordPath = join(recordDir, 'record.json');
 
           function api(...args) {
             return JSON.parse(execFileSync('gh', ['api', ...args], {
@@ -367,16 +398,32 @@ jobs:
           }
 
           function findRelease() {
-            // The authenticated list includes drafts. An API failure stops the job.
+            // The authenticated list includes drafts, though not always a new one (see
+            // makeDraft). An API failure stops the job.
             const matches = pages(`${repo}/releases`).filter(release => release.tag_name === tag);
             if (matches.length > 1) throw new Error(`More than one release uses ${tag}`);
             return matches[0];
           }
 
-          function readRelease(releaseId) {
-            const release = api(`${repo}/releases/${releaseId}`);
-            if (release.tag_name !== tag) throw new Error(`Release ${tag} changed while preparing its assets`);
+          function checkRelease(release, id) {
+            if (!Number.isSafeInteger(id) || id <= 0 || release.id !== id ||
+                release.tag_name !== tag || typeof release.draft !== 'boolean') {
+              throw new Error(`Release ${id} is not a release of ${tag}`);
+            }
             return release;
+          }
+
+          function readRelease(id) {
+            if (!Number.isSafeInteger(id) || id <= 0) throw new Error(`${id} is not a release ID`);
+            return checkRelease(api(`${repo}/releases/${id}`), id);
+          }
+
+          function recordedRelease() {
+            const record = JSON.parse(fs.readFileSync(recordPath, 'utf8'));
+            if (record.repository !== repository || record.tag !== tag || record.commit !== commit) {
+              throw new Error('The kept release ID is for another repository, tag or commit');
+            }
+            return readRelease(record.id);
           }
 
           function verifyAsset(asset, name, expectedDigest) {
@@ -385,7 +432,7 @@ jobs:
             }
           }
 
-          function missingAssets(releaseId) {
+          function missingAssets(releaseId, assets) {
             const missing = new Map(assets);
             for (const asset of pages(`${repo}/releases/${releaseId}/assets`)) {
               if (!missing.has(asset.name)) {
@@ -397,29 +444,84 @@ jobs:
             return missing;
           }
 
-          function releaseAssets() {
-            verifyTag();
-            let release = findRelease();
-            if (!release) {
-              const url = `https://github.com/${repository}/blob/${tag}`;
-              const notes = 'zsherlock is an unofficial fork of ShellCheck with zsh support. ' +
-                'What it changes, how it was measured, who made it and its known limitations: ' +
-                `${url}/README.md and ${url}/CHANGELOG.md`;
-              execFileSync('gh', [
-                'release', 'create', tag, '--repo', repository, '--verify-tag', '--target', commit,
-                '--draft', '--title', `zsherlock ${tag}`, '--notes', notes,
-              ], { stdio: 'inherit' });
-              // A new release can take a few seconds to appear in the list: the first run
-              // of v0.1.0 stopped here. Look again for up to half a minute.
-              release = findRelease();
-              for (let attempt = 1; !release && attempt <= 10; attempt++) {
-                execFileSync('sleep', ['3']);
-                release = findRelease();
-              }
-              if (!release) throw new Error(`Could not find the new draft for ${tag}`);
+          // Before a new draft: no earlier attempt of this run can have made one. An attempt can
+          // have, unless its release job did not start (a job that it needs failed), ran no step,
+          // or skipped the step that makes drafts (a step before it failed). The job and the step
+          // are found by their names.
+          function checkEarlierAttempts() {
+            const { GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: attempt } = process.env;
+            if (!/^[1-9][0-9]*$/.test(attempt ?? '') || !Number.isSafeInteger(Number(attempt))) {
+              throw new Error(`${attempt} is not a run attempt`);
             }
+            if (!/^[1-9][0-9]*$/.test(runId ?? '')) throw new Error(`${runId} is not a run ID`);
+            for (let earlier = 1; earlier < Number(attempt); earlier++) {
+              const responses = api('--paginate', '--slurp',
+                                    `${repo}/actions/runs/${runId}/attempts/${earlier}/jobs?per_page=100`);
+              if (!Array.isArray(responses) || !responses.length ||
+                  responses.some(page => !Array.isArray(page?.jobs))) {
+                throw new Error(`Could not read the jobs of attempt ${earlier}`);
+              }
+              for (const job of responses.flatMap(page => page.jobs)) {
+                if (job.name !== 'Draft the release') continue;
+                const steps = Array.isArray(job.steps) ? job.steps : null;
+                const select = steps?.find(step => step.name === 'Find or make the draft release');
+                const madeNothing = job.status === 'completed' && (job.conclusion === 'skipped' ||
+                  steps?.length === 0 || (select?.status === 'completed' && select.conclusion === 'skipped'));
+                if (!madeNothing) {
+                  throw new Error(`Attempt ${earlier} of this run may have made a draft for ${tag} that ` +
+                                  'the list of releases leaves out. If its log shows "Made draft", run ' +
+                                  'the job again once that draft is listed; if not, make a draft for ' +
+                                  `${tag} by hand and run the job again.`);
+                }
+              }
+            }
+          }
 
-            const missing = missingAssets(release.id);
+          function makeDraft() {
+            checkEarlierAttempts();
+            const url = `https://github.com/${repository}/blob/${tag}`;
+            const notes = 'zsherlock is an unofficial fork of ShellCheck with zsh support. ' +
+              'What it changes, how it was measured, who made it and its known limitations: ' +
+              `${url}/README.md and ${url}/CHANGELOG.md`;
+            // Make the draft through the API and go on with the release it returns. The list of
+            // releases can leave a new draft out: both runs of v0.3.0 made one with `gh release
+            // create` and then stopped with "Could not find the new draft".
+            const release = api(
+              '--method', 'POST', `${repo}/releases`,
+              '-f', `tag_name=${tag}`, '-f', `target_commitish=${commit}`,
+              '-f', `name=zsherlock ${tag}`, '-f', `body=${notes}`, '-F', 'draft=true',
+            );
+            checkRelease(release, release.id);
+            if (!release.draft) throw new Error(`The new release for ${tag} is not a draft`);
+            console.log(`Made draft ${release.id}, ${release.html_url}`);
+            return release;
+          }
+
+          // The first step: the draft whose ID an earlier attempt of this run kept, else the
+          // release that the list shows for the tag, else a new draft, made only when no earlier
+          // attempt can have made one (checkEarlierAttempts). Its ID is kept before anything is
+          // uploaded: if the next step cannot keep it, the job stops.
+          function selectRelease() {
+            verifyTag();
+            if (fs.existsSync(recordPath)) {
+              const release = recordedRelease();
+              console.log(`Going on with release ${release.id}, ${release.html_url}`);
+              return;
+            }
+            const listed = findRelease();
+            const release = listed ? readRelease(listed.id) : makeDraft();
+            fs.mkdirSync(recordDir, { recursive: true });
+            fs.writeFileSync(recordPath, JSON.stringify({ repository, tag, commit, id: release.id }),
+                             { flag: 'wx' });
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, 'record=new\n');
+          }
+
+          // The second step: upload what the release lacks, by its ID, and check every asset.
+          function uploadAssets() {
+            verifyTag();
+            const release = recordedRelease();
+            const assets = new Map(Object.entries(JSON.parse(process.env.EXPECTED_ASSETS)));
+            const missing = missingAssets(release.id, assets);
             if (missing.size === 0) {
               console.log(`Release ${tag} already has all ${assets.size} matching assets`);
               return;
@@ -436,25 +538,54 @@ jobs:
               if (!current.draft) {
                 throw new Error(`Release ${tag} changed while preparing its assets`);
               }
-              const uploadUrl = current.upload_url.split('{', 1)[0];
+              const uploadUrl = new URL(current.upload_url.split('{', 1)[0]);
+              const assetPath = `/${repo}/releases/${release.id}/assets`;
+              if (uploadUrl.origin !== 'https://uploads.github.com' ||
+                  uploadUrl.pathname.toLowerCase() !== assetPath.toLowerCase() ||
+                  uploadUrl.username || uploadUrl.password || uploadUrl.search || uploadUrl.hash) {
+                throw new Error(`Unexpected upload URL for release ${release.id}`);
+              }
+              uploadUrl.searchParams.set('name', name);
               const asset = api(
                 '--method', 'POST', '--input', join('deploy', name),
-                '-H', 'Content-Type: application/octet-stream',
-                `${uploadUrl}?${new URLSearchParams({ name })}`,
+                '-H', 'Content-Type: application/octet-stream', uploadUrl.href,
               );
               verifyAsset(asset, name, expectedDigest);
             }
 
             verifyTag();
             readRelease(release.id);
-            if (missingAssets(release.id).size) throw new Error(`Release ${tag} is missing assets after verification`);
+            if (missingAssets(release.id, assets).size) {
+              throw new Error(`Release ${tag} is missing assets after verification`);
+            }
             console.log(`Verified release ${tag} with ${assets.size} matching assets`);
           }
 
           try {
-            releaseAssets();
+            if (process.argv[2] === 'select') selectRelease();
+            else if (process.argv[2] === 'upload') uploadAssets();
+            else throw new Error('Run with select or upload');
           } catch (error) {
             console.error(`::error::${error.message}`);
             process.exitCode = 1;
           }
           JS
+          node "$RUNNER_TEMP/zsherlock-release.cjs" select
+
+      - name: Keep the draft's ID for a job that is run again
+        # If the ID cannot be kept, or an earlier attempt kept one that could not be restored,
+        # the job stops here, before anything is uploaded to the draft.
+        if: steps.draft.outputs.record == 'new'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: zsherlock-release-record
+          path: ${{ runner.temp }}/zsherlock-release/record.json
+          if-no-files-found: error
+
+      - name: Upload and check the release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          PACKAGED_COMMIT: ${{ needs.package_binary.outputs.commit }}
+          EXPECTED_ASSETS: ${{ steps.validate.outputs.assets }}
+        run: node "$RUNNER_TEMP/zsherlock-release.cjs" upload
