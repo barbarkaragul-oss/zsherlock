@@ -110,8 +110,9 @@ jobs:
             cat "$RUNNER_TEMP/hook.txt"
           }
           checked() {  # the files that the checkstyle output lists, sorted
+            # It writes each character but ASCII letters, digits, space, . and / as &#N;.
             grep -o "<file name='[^']*'" "$RUNNER_TEMP/hook.txt" | sed "s/^<file name='//; s/'\$//" |
-              LC_ALL=C sort | paste -s -d ' ' -
+              perl -pe 's/&#([0-9]+);/chr($1)/ge' | LC_ALL=C sort | paste -s -d ' ' -
           }
           ok=true
           s=test/action/search

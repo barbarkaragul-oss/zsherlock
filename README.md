@@ -114,6 +114,12 @@ GitHub shows only some of them as annotations; the step's log lists them all. To
 that a later change to the tag cannot change the action, give its full commit instead of
 `v0.4.0`, as this repository does with the actions it uses.
 
+On a Windows runner, Git checks text files out with CRLF line endings unless the
+repository's `.gitattributes` says otherwise, and zsherlock, like ShellCheck, reports each
+carriage return (SC1017). Keep the zsh files' LF endings with lines such as
+`*.zsh text eol=lf` in `.gitattributes`, or with `git config --global core.autocrlf false`
+in a step before `actions/checkout`.
+
 ### With pre-commit
 
 From v0.4.0 on, this repository is also a hook for [pre-commit](https://pre-commit.com/). It
@@ -140,7 +146,9 @@ so choose the files yourself, as for autoload functions with no `#!` line:
 
 The hook is a POSIX `sh` script. On Windows it needs Git's `sh`: Git for Windows puts it on
 `PATH` when it runs the hook for `git commit`, but to call `pre-commit run` from PowerShell or
-Command Prompt, add Git's `usr\bin` folder to `PATH`.
+Command Prompt, add Git's `usr\bin` folder to `PATH`. Git for Windows also checks text files
+out with CRLF line endings unless told otherwise, and zsherlock reports each carriage return:
+keep the zsh files' LF endings as for the GitHub Action.
 
 ## How good it is
 
