@@ -73,6 +73,7 @@ checkScript sys spec = do
         let analysisSpec root =
                 as {
                     asScript = root,
+                    asFilename = csFilename spec,
                     asShellType = csShellTypeOverride spec,
                     asFallbackShell = shellFromFilename (csFilename spec) `mplus` shellFromFirstLine (csScript spec),
                     asCheckSourced = csCheckSourced spec,
@@ -495,6 +496,39 @@ prop_zshSameNameScriptChecksGlobQualifiers = result == [2144, 2157]
         csScript = "#!/usr/bin/env zsh\nfunction sz::python {\n  [[ -n *.py(#qN^/) ]] && print python\n}\nsz::python \"$@\""
     }
 
+-- zsh: a file in the form of an autoloaded function that calls functions it
+-- neither defines nor loads can't run as a script, so it has the options of
+-- the shell that autoloads it, like a file without a #! line.
+prop_zshAutoloadFileKeepsGlobQualifiers = null result
+  where
+    result = checkWithSpec [] emptyCheckSpec {
+        csFilename = "sections/sz::python",
+        csScript = "#!/usr/bin/env zsh\nfunction sz::python {\n  [[ -n *.py(#qN^/) ]] || return\n  sz::section python\n}\nsz::python \"$@\""
+    }
+
+prop_zshLoadingScriptChecksGlobQualifiers = result == [2144, 2157]
+  where
+    result = checkWithSpec [] emptyCheckSpec {
+        csFilename = "sections/sz::python",
+        csScript = "#!/usr/bin/env zsh\nautoload -Uz sz::section\nfunction sz::python {\n  [[ -n *.py(#qN^/) ]] || return\n  sz::section python\n}\nsz::python \"$@\""
+    }
+
+-- The same code in a file of another name is a script, and a function that
+-- starts with `emulate -L zsh` has EXTENDED_GLOB off wherever it runs.
+prop_zshOtherNameChecksGlobQualifiers = result == [2144, 2157]
+  where
+    result = checkWithSpec [] emptyCheckSpec {
+        csFilename = "sections/python",
+        csScript = "#!/usr/bin/env zsh\nfunction sz::python {\n  [[ -n *.py(#qN^/) ]] || return\n  sz::section python\n}\nsz::python \"$@\""
+    }
+
+prop_zshEmulatingFileChecksGlobQualifiers = result == [2144, 2157]
+  where
+    result = checkWithSpec [] emptyCheckSpec {
+        csFilename = "sections/sz::python",
+        csScript = "#!/usr/bin/env zsh\nfunction sz::python {\n  emulate -L zsh\n  [[ -n *.py(#qN^/) ]] || return\n  sz::section python\n}\nsz::python \"$@\""
+    }
+
 prop_zshScriptMainChecksGlobQualifiers = result == [2144, 2157]
   where
     result = checkWithSpec [] emptyCheckSpec {
@@ -502,11 +536,22 @@ prop_zshScriptMainChecksGlobQualifiers = result == [2144, 2157]
         csScript = "#!/usr/bin/env zsh\nfunction main {\n  [[ -n *.py(#qN^/) ]] && print python\n}\nmain \"$@\""
     }
 
-prop_zshSameNameScriptKeepsUnusedGlobals = result == [2034]
+-- zsh: -g on a declaration at the top of a file that ends with `name "$@"`
+-- only has an effect when the file is autoloaded as that function's body. It
+-- makes a global for the rest of the shell, which no line here has to read.
+-- Without -g the name is the function's own local.
+prop_zshAutoloadFileDeclaresGlobals = null result
   where
     result = checkWithSpec [] emptyCheckSpec {
         csFilename = "lib/prompt_demo_preexec",
         csScript = "#!/usr/bin/env zsh\nfunction prompt_demo_preexec {\n  run-demo-hook preexec\n}\ntypeset -ag demo_preexec_functions\nprompt_demo_preexec \"$@\""
+    }
+
+prop_zshAutoloadFileKeepsUnusedLocals = result == [2034]
+  where
+    result = checkWithSpec [] emptyCheckSpec {
+        csFilename = "lib/prompt_demo_preexec",
+        csScript = "#!/usr/bin/env zsh\nfunction prompt_demo_preexec {\n  run-demo-hook preexec\n}\ntypeset -a demo_preexec_functions\nprompt_demo_preexec \"$@\""
     }
 
 prop_zshSameNameHookKeepsUnusedAssignment = result == [2034]
@@ -514,6 +559,23 @@ prop_zshSameNameHookKeepsUnusedAssignment = result == [2034]
     result = checkWithSpec [] emptyCheckSpec {
         csFilename = "+vi-hg-bookmarks",
         csScript = "#!/bin/zsh\nfunction +vi-hg-bookmarks {\n  hgbmstring=example\n}\n+vi-hg-bookmarks \"$@\""
+    }
+
+-- zsh: vcs_info reads the ret that a +vi-* hook sets. The call at the end of
+-- an autoloaded hook file is how zsh runs the hook the first time, inside
+-- vcs_info. In a file of another name the same line runs it on its own.
+prop_zshAutoloadedHookSetsRet = null result
+  where
+    result = checkWithSpec [] emptyCheckSpec {
+        csFilename = "lib/utils/+vi-hg-bookmarks",
+        csScript = "#!/usr/bin/env zsh\nfunction +vi-hg-bookmarks {\n  hook_com[hg-bookmark-string]=example\n  ret=1\n}\n+vi-hg-bookmarks \"$@\""
+    }
+
+prop_zshCalledHookKeepsUnusedRet = result == [2034]
+  where
+    result = checkWithSpec [] emptyCheckSpec {
+        csFilename = "hooks.zsh",
+        csScript = "#!/usr/bin/env zsh\nfunction +vi-hg-bookmarks {\n  hook_com[hg-bookmark-string]=example\n  ret=1\n}\n+vi-hg-bookmarks \"$@\""
     }
 
 prop_zshScriptKeepsUnusedGlobals = result == [2034]

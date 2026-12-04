@@ -44,6 +44,7 @@ import Data.Semigroup
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map as Map
 import qualified Data.Set as Set
+import System.FilePath (takeFileName)
 
 import Test.QuickCheck.All (forAllProperties)
 import Test.QuickCheck.Test (maxSuccess, quickCheckWithResult, stdArgs)
@@ -110,12 +111,13 @@ data Parameters = Parameters {
     -- so that the result of an expansion can be a pattern.
     hasZshGlobSubst :: Bool,
     -- Whether zsh's EXTENDED_GLOB syntax, like (#q) glob qualifiers, works:
-    -- the script sets the option, or it has no #! line or is an autoloaded
-    -- function file, and so is a sourced file or a function, which usually
-    -- gets it from the caller.
+    -- the script sets the option, or it has no #! line, or it's an autoloaded
+    -- function file that can't run on its own, and so is a sourced file or a
+    -- function, which usually gets it from the caller.
     hasZshExtendedGlob :: Bool,
-    -- Whether this is a zsh autoloaded function file that ends by calling
-    -- the function of its name, which makes it a function even with a #! line
+    -- zsh: the command at the end of a file in the form of an autoloaded
+    -- function, which calls the function of the file's name with "$@"
+    zshAutoloadCall :: Maybe Id,
     -- Whether this is zsh with MULTIOS on, so that `cmd > file | cmd2`
     -- writes to both.
     hasZshMultios :: Bool,
@@ -319,7 +321,11 @@ makeParameters spec = params
         hasZshGlobSubst =
             shellType params == Zsh && containsZshOption ["globsubst"] ["sh", "ksh", "csh"] root,
         hasZshExtendedGlob =
-            shellType params == Zsh && (not (hasShebang root) || zshSets "extendedglob"),
+            shellType params == Zsh && (not (hasShebang root) || zshSets "extendedglob"
+                || isJust (zshAutoloadCall params) && zshNeedsSession (definedNames params) root
+                    && not (any resetsExtendedGlob zshChanges)),
+        zshAutoloadCall =
+            if shellType params == Zsh then zshAutoloadSelfCall (asFilename spec) root else Nothing,
         hasZshMultios =
             shellType params == Zsh && not (containsZshMultiosOff root),
         setsZshGlobAssign = shellType params == Zsh && zshSets "globassign",
@@ -378,6 +384,11 @@ makeParameters spec = params
     shellOption zshValue other = if shellType params == Zsh then zshValue else other root
     zshChanges = zshScriptOptionChanges root ++ zshOptionsInCommands root
     zshSets option = ZshSetOption option `elem` zshChanges
+    -- `emulate zsh` turns EXTENDED_GLOB off, as `unsetopt extendedglob` does
+    resetsExtendedGlob change = case change of
+        ZshEmulate _ -> True
+        ZshUnsetOption option -> option == "extendedglob"
+        _ -> False
     -- An option set in a function that keeps its options local is on only
     -- there: checks ask about it per token, with hasErrexitAt and the like.
     zshSetsOutsideLocalScopes option = ZshSetOption option `elem` zshPersistentChanges
@@ -493,6 +504,35 @@ zshDirectSimpleCommand t = case t of
 zshOwnTokens t = case t of
     T_Function {} -> []
     OuterToken _ inner -> t : concatMap zshOwnTokens (foldr (:) [] inner)
+
+-- The tokens whose commands and expansions run in this shell: not the bodies
+-- of the functions defined here, and not what a subshell or a substitution
+-- runs in a process of its own.
+zshCurrentShellTokens t = case t of
+    T_Function {} -> []
+    T_Subshell {} -> []
+    T_DollarExpansion {} -> []
+    T_Backticked {} -> []
+    T_ProcSub {} -> []
+    OuterToken _ inner -> t : concatMap zshCurrentShellTokens (foldr (:) [] inner)
+
+-- Whether the token at the head of this path, which leads up from it, runs in
+-- a process of its own on the way: in a subshell, a substitution, a job in
+-- the background, or a pipeline that it isn't the last command of
+zshRunsInSubshell :: [Token] -> Bool
+zshRunsInSubshell path = any alone path || or (zipWith notLast path (drop 1 path))
+  where
+    alone t = case t of
+        T_Subshell {} -> True
+        T_DollarExpansion {} -> True
+        T_Backticked {} -> True
+        T_ProcSub {} -> True
+        T_Backgrounded {} -> True
+        T_CoProc {} -> True
+        _ -> False
+    notLast child parent = case parent of
+        T_Pipeline _ _ commands@(_:_:_) -> getId child /= getId (last commands)
+        _ -> False
 
 -- LOCAL_OPTIONS at return determines whether changes persist. Require a
 -- setup command that cannot be bypassed by an earlier explicit transfer,
@@ -872,7 +912,72 @@ hasShebang root =
 -- a file defines the function of its own name and ends by calling it with its
 -- arguments, `name() { ... }; name "$@"`, so that it works whether zsh runs
 -- the file as the function's body or as code that defines the function. A
--- script that ends with `main "$@"` isn't one.
+-- script that ends with `main "$@"` isn't one. This is that last command. A
+-- script named after its main function has the same form, so the form alone
+-- says nothing about how the file runs: see zshNeedsSession.
+prop_zshAutoloadSelfCall1 = isJust . zshAutoloadSelfCall "sections/sz::python" $
+    autoloadTestRoot "#!/usr/bin/env zsh\nfunction sz::python {\n  true\n}\nsz::python \"$@\""
+prop_zshAutoloadSelfCall2 = isJust . zshAutoloadSelfCall "+vi-hg" $
+    autoloadTestRoot "#!/bin/zsh\n+vi-hg() { ret=1; }\n\n# call it\n+vi-hg \"${@}\"\n"
+prop_zshAutoloadSelfCall3 = not $ any (isJust . uncurry zshAutoloadSelfCall) [
+    ("tool", autoloadTestRoot "#!/bin/zsh\nmain() { true; }\nmain \"$@\""),
+    ("tool", autoloadTestRoot "#!/bin/zsh\ntool \"$@\""),
+    ("tool", autoloadTestRoot "#!/bin/zsh\ntool() { true; }\ntool \"$@\"\nexit 0"),
+    ("tool", autoloadTestRoot "#!/bin/zsh\ntool() { true; }\ntool"),
+    ("tool", autoloadTestRoot "#!/bin/zsh\nf() { tool() { true; }; }\ntool \"$@\"")
+    ]
+autoloadTestRoot = fromJust . prRoot . pScript
+zshAutoloadSelfCall :: String -> Token -> Maybe Id
+zshAutoloadSelfCall filename root = do
+    T_Script _ _ statements <- return $ unannotated root
+    lastStatement : _ <- return $ reverse statements
+    T_SimpleCommand id [] [command, argument] <- return $ unwrapped lastStatement
+    let name = takeFileName filename
+    guard $ getLiteralString command == Just name && passesArguments argument
+    guard $ any (definesFunction name . unwrapped) statements
+    return id
+  where
+    unannotated t = case t of
+        T_Annotation _ _ x -> unannotated x
+        _ -> t
+    unwrapped t = case t of
+        T_Annotation _ _ x -> unwrapped x
+        T_Pipeline _ [] [x] -> unwrapped x
+        T_Redirecting _ [] x -> unwrapped x
+        _ -> t
+    passesArguments word = case word of
+        T_NormalWord _ [T_DoubleQuoted _ [T_DollarBraced _ _ l]] -> getLiteralString l == Just "@"
+        T_NormalWord _ [T_DollarBraced _ _ l] -> getLiteralString l == Just "@"
+        _ -> False
+    definesFunction name t = case t of
+        T_Function _ _ _ function _ -> function == name
+        _ -> False
+
+-- zsh: does this file call a function that it neither defines nor loads?
+-- Names like _foo, .foo, +foo and foo::bar are functions by convention, where
+-- .venv/bin/tool is a path. Run on its own, the file would fail at the first
+-- of them with "command not found", so it's written for a shell that has
+-- them. With source, autoload or eval it may get them itself.
+prop_zshNeedsSession1 = zshNeedsSessionTest "f() { ns::helper; }\nf \"$@\""
+prop_zshNeedsSession2 = not $ zshNeedsSessionTest "ns::helper() { true; }\nf() { ns::helper; }\nf \"$@\""
+prop_zshNeedsSession3 = not $ any zshNeedsSessionTest [
+    "source lib.zsh\nf() { ns::helper; }\nf \"$@\"",
+    "autoload -Uz ns::helper\nf() { ns::helper; }\nf \"$@\"",
+    "eval \"$(tool init)\"\nf() { ns::helper; }\nf \"$@\"",
+    "f() { helper; print done; }\nf \"$@\"",
+    "f() { .venv/bin/python -V; _build/run; }\nf \"$@\""]
+zshNeedsSessionTest s = let params = zshOptionsTest s in zshNeedsSession (definedNames params) (rootNode params)
+zshNeedsSession :: Set.Set String -> Token -> Bool
+zshNeedsSession defined root = any fromOutside names && not (any (`elem` ["source", ".", "autoload", "eval"]) names)
+  where
+    names = execWriter $ doAnalysis (tell . commandName) root
+    commandName t = case t of
+        T_SimpleCommand {} -> maybeToList $ getCommandName t
+        _ -> []
+    fromOutside name =
+        (take 1 name `elem` ["_", ".", "+"] && any isAlpha (take 1 $ drop 1 name) || "::" `isInfixOf` name)
+            && '/' `notElem` name && not (Set.member name defined)
+
 -- zsh: does the script turn on an option that makes unquoted expansions act
 -- like in sh or ksh, as in `setopt shwordsplit` or `emulate sh`?
 prop_containsZshShCompatibility1 = containsZshShCompatibility' "setopt local_options SH_WORD_SPLIT"
@@ -1863,6 +1968,11 @@ zshReadOptions = readOptions []
     readCluster acc opts rest =
         case opts of
             [] -> readOptions acc rest
+            -- -u takes a number, or p for the coprocess, and zsh refuses
+            -- anything else in the same word, like the 0ek of an old -u0ek.
+            -- That was written as more options, so it's read as them.
+            ('u':more) | not (null more || more == "p" || all isDigit more) ->
+                readCluster ('u':acc) (dropWhile isDigit more) rest
             (c:more) | c `elem` "du" ->
                 if null more then readOptions (c:acc) (drop 1 rest) else readOptions (c:acc) rest
             (c:more) | c `elem` "tk" ->
