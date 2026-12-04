@@ -451,6 +451,13 @@ prop_checkGrepSendsPipefailZshNested = verify checkGrepSendsPipefail "#!/bin/zsh
 prop_checkGrepSendsPipefailZshPosixBuiltin = verify checkGrepSendsPipefail "#!/bin/zsh\nsetopt posixbuiltins\ncommand setopt pipefail\nproducer | grep -q pattern"
 prop_checkGrepSendsPipefailZshExternalSetopt = verifyNot checkGrepSendsPipefail "#!/bin/zsh\ncommand setopt pipefail\nproducer | grep -q pattern"
 
+prop_checkGrepSendsPipefailZshSavedStatus = verify checkGrepSendsPipefail
+    "#!/bin/zsh\nsetopt pipefail\nproducer | grep -m 1 pattern\nstatus=$?\nexit \"$status\""
+prop_checkGrepSendsPipefailZshDiscardedStatus = verifyNot checkGrepSendsPipefail
+    "#!/bin/zsh\nsetopt pipefail\nproducer | grep -m 1 pattern\nstatus=0\nexit \"$status\""
+prop_checkGrepSendsPipefailBashSavedStatus = verifyNot checkGrepSendsPipefail
+    "#!/bin/bash\nset -o pipefail\nproducer | grep -m 1 pattern\nstatus=$?\nexit \"$status\""
+
 checkGrepSendsPipefail = CommandCheck (Basename "grep") checkGrepSendsPipefailImpl
 
 prop_checkEgrepSendsPipefail1 = verify checkEgrepSendsPipefail "set -o pipefail; cat file | egrep -q pattern"
@@ -463,6 +470,7 @@ checkFgrepSendsPipefail = CommandCheck (Basename "fgrep") checkGrepSendsPipefail
 checkGrepSendsPipefailImpl cmd = do
     pipefail <- asks (`hasPipefailAt` cmd)
     errexit <- asks (`hasErrexitAt` cmd)
+    params <- ask
     astPath <- getPathM cmd
     sequence_ $ do
         guard pipefail
@@ -471,11 +479,28 @@ checkGrepSendsPipefailImpl cmd = do
         let isEarlyExit = isQuiet || any (`elem` earlyExitFlags) opts
         guard $ isEarlyExit
         _simpleCmd:grepRedirectingCmd:parentNodes <- Just $ NE.toList astPath
-        T_Pipeline _ _ (_first:redirectingCmds) <- listToMaybe parentNodes
+        T_Pipeline pipelineId _ (_first:redirectingCmds) <- listToMaybe parentNodes
         guard $ any (\node -> getId node == getId grepRedirectingCmd) redirectingCmds
         guard $ isQuiet || errexit || isCondition (grepRedirectingCmd NE.:| parentNodes)
+            || shellType params == Zsh && zshCapturesPipelineStatus params pipelineId
         return $ warn (getId cmd) 2337 warnMsg
   where
+    -- A standalone command immediately after the pipeline can use its
+    -- combined status even when the pipeline isn't syntactically a condition.
+    zshCapturesPipelineStatus params pipelineId = fromMaybe False $ do
+        next <- M.lookup pipelineId (zshNextStatements params)
+        command <- zshDirectSimpleCommand next
+        return $ case command of
+            T_SimpleCommand _ bindings [] -> any capturesStatus bindings
+            T_SimpleCommand _ [] [name, status] ->
+                getLiteralString name `elem` [Just "return", Just "exit"] && isStatus status
+            _ -> False
+    capturesStatus (T_Assignment _ Assign _ [] value) = isStatus value
+    capturesStatus _ = False
+    isStatus value = case getWordParts value of
+        [T_DollarBraced _ _ body] -> getLiteralString body == Just "?"
+        _ -> False
+
     -- Contains "L", even though BSD grep does not exit early with this flag,
     -- but GNU grep does. This is consistent with the linter practice of warning
     -- about potential problems, while also allowing users to disable specific

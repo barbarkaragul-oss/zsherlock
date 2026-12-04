@@ -2868,7 +2868,16 @@ prop_checkInexplicablyUnquotedZsh3 = verify checkInexplicablyUnquoted "#!/bin/zs
 prop_checkInexplicablyUnquotedZsh5 = verifyNot checkInexplicablyUnquoted "#!/bin/zsh\nfg=( \"[38;5;\"${^codes}\"m\" \"a\"$^b\"c\" )"
 prop_checkInexplicablyUnquotedZsh6 = verify checkInexplicablyUnquoted "#!/bin/zsh\nfg=( \"[38;5;\"${codes}\"m\" )"
 prop_checkInexplicablyUnquotedZsh4 = verify checkInexplicablyUnquoted "#!/bin/bash\necho \"$num\"b:\"$(($num / 2)) mega bytes\""
-prop_checkInexplicablyUnquotedZsh7 = verifyNot checkInexplicablyUnquoted "#!/bin/zsh\nf() { local info=$(cmd); print \"[\"$info\"]\"; }"
+prop_checkInexplicablyUnquotedZshIndexed = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nitems[2]='a b'; items[3]=c; print \"[\"$items\"]\""
+prop_checkInexplicablyUnquotedZshTemporary = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nf() { items=scalar command true; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshOtherScope = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nf() { local items=scalar; }; g() { print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshTied = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\ntypeset -T SCALAR items; SCALAR='a:b'; print \"[\"$items\"]\""
+prop_checkInexplicablyUnquotedZshArrayModifier = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nitems=scalar; : ${(A)items::=a b}; print \"[\"$items\"]\""
 prop_checkInexplicablyUnquotedZsh8 = verify checkInexplicablyUnquoted "#!/bin/zsh\nf() { local info=(a b); print \"[\"$info\"]\"; }"
 prop_checkInexplicablyUnquotedZsh9 = verify checkInexplicablyUnquoted "#!/bin/zsh\nsetopt shwordsplit\ninfo=$(cmd); print \"[\"$info\"]\""
 prop_checkInexplicablyUnquotedZsh10 = verify checkInexplicablyUnquoted "#!/bin/zsh\nf() { setopt localoptions shwordsplit; info=$(cmd); print \"[\"$info\"]\"; }"
@@ -2885,9 +2894,8 @@ checkInexplicablyUnquoted params (T_NormalWord id tokens) = mapM_ check (tails t
         case trapped of
             T_DollarExpansion id _ -> warnAboutExpansion id
             -- zsh: "a"${^array}"b" adds the text to each element, which wouldn't
-            -- work in quotes, and "a"$scalar"b" is one word already
-            T_DollarBraced id _ l | not (shellType params == Zsh && "^" `isPrefixOf` concat (oversimplify l)
-                                         || isZshWholeScalar trapped l) ->
+            -- work in quotes.
+            T_DollarBraced id _ l | not (shellType params == Zsh && "^" `isPrefixOf` concat (oversimplify l)) ->
                 warnAboutExpansion id
             T_Literal id s
                 | not (quotesSingleThing a && quotesSingleThing b
@@ -2930,16 +2938,6 @@ checkInexplicablyUnquoted params (T_NormalWord id tokens) = mapM_ check (tails t
     lastLiteral x = case reverse x of
         T_Literal _ s@(_:_) : _ -> Just $ last s
         _ -> Nothing
-
-    -- zsh: without SH_WORD_SPLIT or GLOB_SUBST, "a"$x"b" is the same single
-    -- word as "a${x}b" when x is a scalar that's set here. An array, or a
-    -- name that isn't set here and so may be one, gives a word per element.
-    isZshWholeScalar token l =
-        let name = concat $ oversimplify l
-        in isNativeZsh params && not (zshMayChangeExpansionAt params token) && isVariableName name
-            && Map.member name (zshAssignmentSites params)
-            && not (S.member name (zshArrayAssignments params) || name `elem` zshArrayVariables
-                    || name `elem` zshAssociativeArrays)
 
     warnAboutExpansion id =
         warn id 2027 "The surrounding quotes actually unquote this. Remove or escape them."
@@ -3384,6 +3382,17 @@ prop_checkSpacefulnessCfg78 = verifyNot checkSpacefulnessCfg
     "#!/bin/zsh\nsetopt shwordsplit\nlist=($(cmd)); [[ -n $list ]]; x=$list; $list arg"
 prop_checkSpacefulnessCfg79 = verifyNot checkSpacefulnessCfg "#!/bin/zsh\nlist=($(cmd)); g $list"
 
+prop_checkSpacefulnessCfgZshMixedScope = verifyCodes checkSpacefulnessCfg [2086]
+    "#!/bin/zsh\nsetopt shwordsplit\nf() { local list=(a b); }; g() { local list=$(cmd); print $list; }"
+prop_checkSpacefulnessCfgZshMixedScopeStyle = verifyCodes checkVerboseSpacefulnessCfg [2248]
+    "#!/bin/zsh\nsetopt shwordsplit\nf() { local list=(a b); }; g() { list=clean; print $list; }"
+prop_checkSpacefulnessCfgZshRecentArray = verifyCodes checkSpacefulnessCfg [2068]
+    "#!/bin/zsh\nsetopt shwordsplit\nf() { local list=($(cmd)); local other=ok; local out=\"$(g $list)\"; }"
+prop_checkSpacefulnessCfgZshCallerKshArrays = verifyCodes checkSpacefulnessCfg [2086]
+    "#!/bin/zsh\nsetopt shwordsplit\nf() { setopt localoptions ksharrays; g; }\ng() { local list=($(cmd)); print $list; }\nf"
+prop_checkSpacefulnessCfgZshReset = verifyCodes checkSpacefulnessCfg [2086]
+    "#!/bin/zsh\nsetopt shwordsplit\nf() { emulate -L zsh; local list=($(cmd)); g $list; }"
+
 checkSpacefulnessCfg = checkSpacefulnessCfg' True
 checkVerboseSpacefulnessCfg = checkSpacefulnessCfg' False
 
@@ -3403,13 +3412,18 @@ checkSpacefulnessCfg' dirtyPass params token@(T_DollarBraced id _ list) =
                 then
                     info (getId token) 2223
                              "This default assignment may cause DoS due to globbing. Quote it."
+                else if mightBeZshWholeArray
+                then
+                    info id 2086 uncertainArrayMessage
                 else
                     infoWithFix id 2086 "Double quote to prevent globbing and word splitting." $
                         addDoubleQuotesAround params token
             else
-                -- "$array" would join a whole zsh array
+                -- "$array" would join a whole zsh array.
                 unless (isZshWholeArray bracedString) $
-                    styleWithFix id 2248 "Prefer double quoting even when variables don't contain special characters." $
+                    if mightBeZshWholeArray
+                    then style id 2248 uncertainArrayMessage
+                    else styleWithFix id 2248 "Prefer double quoting even when variables don't contain special characters." $
                         addDoubleQuotesAround params token
 
   where
@@ -3435,14 +3449,24 @@ checkSpacefulnessCfg' dirtyPass params token@(T_DollarBraced id _ list) =
         (all (S.member CFVPInteger) $ CF.variableProperties state)
         || CF.spaceStatus (CF.variableValue state) == CF.SpaceStatusClean
 
-    -- zsh: unless KSH_ARRAYS makes $array its first element, $array is all
-    -- of its elements, and quoting it as "$array" would join them into one
-    -- word. SH_WORD_SPLIT and GLOB_SUBST, which bring zsh to this check, act
-    -- on each element, which "${array[@]}" keeps whole. A function that
-    -- changes these options itself may turn on KSH_ARRAYS: it keeps SC2086.
-    isZshWholeArray s = shellType params == Zsh && not (hasZshKshArrays params)
-        && not (zshMayChangeExpansionAt params token)
-        && (S.member s (zshArrayAssignments params) || s `elem` zshArrayVariables)
+    -- A write in another scope does not establish the current parameter type.
+    isZshWholeArray s = wholeArrayOptions && s == name && case recentKind of
+        Just True -> True
+        Nothing -> name `elem` zshArrayVariables && Map.notMember name (zshAssignmentSites params)
+        _ -> False
+    wholeArrayOptions = shellType params == Zsh && not (hasZshKshArrays params)
+        && not expansionOptionsMayChange
+    expansionOptionsMayChange = zshMayChangeExpansionAt params token || zshSetsLocallyAt params "ksharrays" token
+    mightBeZshWholeArray = shellType params == Zsh
+        && (not (hasZshKshArrays params) || expansionOptionsMayChange)
+        && bracedString == name && recentKind /= Just False
+        && (S.member name (zshArrayAssignments params) || name `elem` zshArrayVariables)
+    recentKind
+        | isVariableName name && Map.member name (zshAssignmentSites params) =
+            zshRecentArrayType params token name
+        | otherwise = Nothing
+    uncertainArrayMessage = "Quote this expansion. Use \"$" ++ name ++ "\" for a scalar or single element, or \"${"
+        ++ name ++ "[@]}\" to preserve a whole array."
 
     isDefaultAssignment parents token =
         let modifier = getBracedModifier bracedString in
@@ -3450,6 +3474,45 @@ checkSpacefulnessCfg' dirtyPass params token@(T_DollarBraced id _ list) =
             && isParamTo parents ":" token
 
 checkSpacefulnessCfg' _ _ _ = return ()
+
+-- Inspect a bounded straight-line predecessor chain. A dynamic command can
+-- change a local parameter through zsh's dynamic scoping.
+zshRecentArrayType :: Parameters -> Token -> String -> Maybe Bool
+zshRecentArrayType params token name = do
+    let path = dropWhile (not . isPipeline) $ takeWhile (not . isFunctionOrAnonymous) $
+            NE.toList (getPath (parentMap params) token)
+    statement <- listToMaybe path
+    before <- case predecessor statement of
+        Just earlier -> Just earlier
+        Nothing -> case path of
+            _ : T_DollarExpansion _ [only] : outer | getId only == getId statement ->
+                find isPipeline outer >>= predecessor
+            _ -> Nothing
+    inspect (4 :: Int) before
+  where
+    predecessor statement = Map.lookup (getId statement) (zshPriorStatements params)
+    isPipeline T_Pipeline {} = True
+    isPipeline _ = False
+
+    inspect 0 _ = Nothing
+    inspect remaining statement = do
+        T_Pipeline _ [] [T_Redirecting _ [] cmd@(T_SimpleCommand _ bindings argv)] <- return statement
+        let local = case argv of
+                word : args -> getLiteralString word == Just "local" && null bindings
+                    && all (\arg -> not (isFlag arg) || getLiteralString arg `elem` map Just ["-a", "-A", "--"]) args
+                [] -> False
+        guard $ local || null argv
+        case find (\(_, _, written, _) -> written == name) (getZshModifiedVariables cmd) of
+            Just (_, T_Assignment _ Assign _ [] (T_Array {}), _, DataArray _) -> Just True
+            Just (_, T_Assignment _ Assign _ [] _, _, DataString _) | local -> Just False
+            Just (_, _, _, DataArray _) | local -> Just True
+            Just _ -> Nothing
+            Nothing -> do
+                guard $ all literalBinding (bindings ++ drop 1 argv)
+                predecessor statement >>= inspect (remaining - 1)
+
+    literalBinding (T_Assignment _ Assign _ [] value) = isJust $ getLiteralString value
+    literalBinding word = isJust $ getLiteralString word
 
 
 prop_checkZshEmptyTestOperands1 =
@@ -3855,8 +3918,12 @@ prop_checkUnusedZshMisspelledGlobal = verifyTree checkUnusedAssignments
     "# shellcheck shell=zsh\ncounter=0; conuter=1; echo $counter"
 prop_checkUnusedZshPrivateCompanion = verifyNotTree checkUnusedAssignments
     "# shellcheck shell=zsh\ntypeset -gA _DEMO_LABEL\nf() { DEMO_LABEL=${_DEMO_LABEL[$1]}; }"
-prop_checkUnusedZshVcsInfoHook = verifyNotTree checkUnusedAssignments
-    "#!/bin/zsh\nfunction +vi-git-st {\n  hook_com[branch]=main\n  ret=1\n}"
+prop_checkUnusedZshUndeclaredPrivateCompanion = verifyCodesTree checkUnusedAssignments [2034]
+    "# shellcheck shell=zsh\nDEMO_LABEL=demo; print -r -- \"$_DEMO_LABEL\""
+prop_checkUnusedZshVcsInfoPrefixAlone = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nfunction +vi-tool {\n  hook_com[branch]=main\n  ret=1\n}\n+vi-tool"
+prop_checkUnusedZshVcsInfoShadowedRet = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nfunction +vi-git-st { local ret=1; }\nautoload -Uz vcs_info\nvcs_info"
 prop_checkUnusedZshVcsInfoHookOnly = verifyTree checkUnusedAssignments
     "#!/bin/zsh\nfunction +vi-git-st { true; }\ng() { ret=1; }"
 prop_checkUnusedBashGlobal = verifyTree checkUnusedAssignments
@@ -4110,7 +4177,7 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
             || name == "DEFAULT_USER" && promptConfig && zshCodeScope params token == Just (getId script)
             || name == "ZTR_TEARDOWN_ARGS" && any (isJust . ztrCodeArg) tokens
             || isSharedGlobal name token || isUsedByName name || intentionallyDiscarded name token
-            || shadowsExternalParameter name token || vcsInfoHookOutput name token)
+            || shadowsExternalParameter name token)
 
     -- A declared discard destination in read consumes a field, and one in
     -- zparseopts takes the options that aren't needed. The same
@@ -4131,13 +4198,6 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
             cmd:args <- getClosestCommand (parentMap params) token >>= getCommandArgv
             guard $ getLiteralString cmd == Just "local" && not (any isFlag args)
             return $ any ((== Just name) . getLiteralString) args)
-
-    -- vcs_info runs a +vi-* hook function with `ret` and the hook_com array in
-    -- scope, and reads them back when it returns (VCS_INFO_hook, vcs_info)
-    vcsInfoHookOutput name token = name `elem` ["ret", "hook_com"] &&
-        case find isFunction . NE.toList $ getPath (parentMap params) token of
-            Just (T_Function _ _ _ function _) -> "+vi-" `isPrefixOf` function
-            _ -> False
 
     -- DEFAULT_USER is common outside prompts too. Require evidence of a
     -- supported prompt in this script before treating it as configuration.
@@ -4187,7 +4247,7 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
     completionCommands = [
         "_alternative", "_arguments", "_call_program", "_describe", "_files", "_message", "_normal",
         "_regex_arguments", "_requested", "_tags", "_values", "_wanted", "compadd", "compset"]
-    isCompleteScript = hasShebang t && not (zshAutoloadFile params)
+    isCompleteScript = hasShebang t
         && not (any (\x -> loadsFile x || zshNeedsOthers params x || zshIsBodySign params x) tokens)
     loadsFile x = case x of
         T_SourceCommand {} -> True
@@ -4202,10 +4262,10 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
             Just cmd | cmd `elem` ["typeset", "declare", "integer", "float", "readonly"] -> inFunction && "g" `notElem` flags
             _ -> False
     usedNames = [name | Reference (_, _, name) <- flow]
-    -- An underscore in front names a private companion, as in
-    -- LABEL=${_LABEL[$id]}, rather than a typo
-    isSimilar a b = a /= b && length a > 3 && abs (length a - length b) <= 1 && (dist a b == 1 || isSwapped a b)
-        && a /= '_' : b && b /= '_' : a
+    -- Require a binding for the private name before treating it as a companion.
+    isSimilar a b = a /= b && length a > 3 && abs (length a - length b) <= 1
+        && not (b == '_' : a && Map.member b assignments)
+        && (dist a b == 1 || isSwapped a b)
     isSwapped (a:b:as) (c:d:cs) | a /= c = a == d && b == c && as == cs
     isSwapped (a:as) (c:cs) | a == c = isSwapped as cs
     isSwapped _ _ = False
@@ -5049,9 +5109,8 @@ checkUnassignedReferences' includeGlobals params t = warnings
     -- A script that's run on its own, and that doesn't load or call anything
     -- from elsewhere. Names like _foo, .foo, +foo and foo::bar are functions.
     -- The body of an autoloaded function can have a shebang, too, but also
-    -- local variables and options, or declares global variables, or ends by
-    -- calling the function of its file's name.
-    isComplete = hasShebang t && not (zshAutoloadFile params)
+    -- local variables and options, or declares global variables.
+    isComplete = hasShebang t
         && not (any (\x -> zshNeedsOthers params x || zshIsBodySign params x || isGlobalDeclaration x) . execWriter $ doAnalysis (tell . (:[])) t)
     isGlobalDeclaration x =
         case x of
@@ -6250,20 +6309,24 @@ prop_checkReadWithoutRZsh2 = verifyNot checkReadWithoutR "#!/bin/zsh\nread -q yn
 prop_checkReadWithoutRZsh3 = verify checkReadWithoutR "#!/bin/zsh\nread line"
 prop_checkReadWithoutRZsh4 = verifyNot checkReadWithoutR "#!/bin/zsh\n_f() { read -Ac words; read -cn cword; read -l line; }"
 prop_checkReadWithoutRZsh5 = verify checkReadWithoutR "#!/bin/zsh\nread -z line"
+prop_checkReadWithoutRZshDelimiter = verifyCodes checkReadWithoutR [2162, 2162]
+    "#!/bin/zsh\nread -d -c payload\nread -d -r payload"
+prop_checkReadWithoutRZshEcho = verifyCodes checkReadWithoutR [2162, 2162]
+    "#!/bin/zsh\nread -E -u 0 payload\nread -e -u 0"
 prop_checkReadWithoutR2 = verifyNot checkReadWithoutR "read -ar foo"
 prop_checkReadWithoutR3 = verifyNot checkReadWithoutR "read -t 0"
 prop_checkReadWithoutR4 = verifyNot checkReadWithoutR "read -t 0 && read --d '' -r bar"
 prop_checkReadWithoutR5 = verifyNot checkReadWithoutR "read -t 0 foo < file.txt"
 prop_checkReadWithoutR6 = verifyNot checkReadWithoutR "read -u 3 -t 0"
 checkReadWithoutR params t@T_SimpleCommand {} | t `isUnqualifiedCommand` "read"
-    && "r" `notElem` map snd flags && not has_t0 && not readsZshRaw =
+    && not ("r" `elem` flags || has_t0 || readsZshRaw) =
         info (getId $ getCommandTokenOrThis t) 2162 "read without -r will mangle backslashes."
   where
-    flags = getAllFlags t
-    -- zsh's read -k and -q read keys, without any backslash processing, and
-    -- read -c and -l take the words or the line being completed, which -r
-    -- doesn't change
-    readsZshRaw = shellType params == Zsh && any ((`elem` ["k", "q", "c", "l"]) . snd) flags
+    isZsh = shellType params == Zsh
+    flags = if isZsh then map (:[]) zshOptions else map snd (getAllFlags t)
+    zshOptions = fst (zshReadOptions $ arguments t)
+    -- Completion modes and single-key input do not use -r to read a line.
+    readsZshRaw = isZsh && any (`elem` "kqcl") zshOptions
     has_t0 = Just "0" == do
         parsed <- getGnuOpts flagsForRead $ arguments t
         (_, t) <- lookup "t" parsed

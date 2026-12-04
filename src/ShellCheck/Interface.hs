@@ -25,7 +25,7 @@ module ShellCheck.Interface
     , CheckResult(crFilename, crComments)
     , ParseSpec(psFilename, psScript, psCheckSourced, psIgnoreRC, psShellTypeOverride)
     , ParseResult(prComments, prTokenPositions, prRoot)
-    , AnalysisSpec(asScript, asFilename, asShellType, asFallbackShell, asExecutionMode, asCheckSourced, asTokenPositions, asExtendedAnalysis, asOptionalChecks)
+    , AnalysisSpec(asScript, asShellType, asFallbackShell, asExecutionMode, asCheckSourced, asTokenPositions, asExtendedAnalysis, asOptionalChecks)
     , AnalysisResult(arComments)
     , FormatterOptions(foColorOption, foWikiLinkCount)
     , Shell(Ksh, Sh, Bash, Dash, BusyboxSh, Zsh)
@@ -173,7 +173,6 @@ newParseResult = ParseResult {
 data AnalysisSpec = AnalysisSpec {
     asScript :: Token,
     -- The name of the checked file as given, or "" if it isn't known
-    asFilename :: String,
     asShellType :: Maybe Shell,
     asFallbackShell :: Maybe Shell,
     asExecutionMode :: ExecutionMode,
@@ -185,7 +184,6 @@ data AnalysisSpec = AnalysisSpec {
 
 newAnalysisSpec token = AnalysisSpec {
     asScript = token,
-    asFilename = "",
     asShellType = Nothing,
     asFallbackShell = Nothing,
     asExecutionMode = Executed,
