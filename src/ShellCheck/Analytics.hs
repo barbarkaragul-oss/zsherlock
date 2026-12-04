@@ -2963,6 +2963,56 @@ prop_checkInexplicablyUnquotedZshAliasedTest = verify checkInexplicablyUnquoted
     "#!/bin/zsh\nalias '[['='fill; [['\nf() { local items=scalar; [[ -n $1 ]] && return; print \"[\"$items\"]\"; }"
 prop_checkInexplicablyUnquotedZshOtherAlias = verifyNot checkInexplicablyUnquoted
     "#!/bin/zsh\nalias ll='ls -l'\nf() { local items=scalar; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshReturnValue = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nf() { local items=scalar; () { return 'fill()' }; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshReturnAlways = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nf() { local items=scalar; { return $n } always { print \"[\"$items\"]\" }; }"
+prop_checkInexplicablyUnquotedZshReturnStatus = verifyNot checkInexplicablyUnquoted
+    "#!/bin/zsh\nf() { local items=scalar; [[ -e $1 ]] || return $?; [[ -d $1 ]] || return 1; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshAliasedCommand = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nalias show='fill; print'\nf() { local items=scalar; show \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshAliasedIf = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nalias if='fill; if'\nf() { local items=scalar; if [[ -n $1 ]]; then return; fi; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshAliasedAlways = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nalias always='; fill; () '\nf() { local items=scalar; { [[ -n $1 ]] } always { print \"[\"$items\"]\" }; }"
+prop_checkInexplicablyUnquotedZshGlobalAlias = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nalias -g AND_FILL='; fill'\nf() { local items=scalar; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshAliasTable = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\naliases[if]='fill; if'\nf() { local items=scalar; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshFunctionTable = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nfunctions[return]=fill\nf() { local items=scalar; [[ -n $1 ]] && return; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshAliasedEarlier = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nalias setup='typeset -a items'\nf() { setup; local items; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshAliasedDefinition = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nalias helper='fill;'\nf() { local items=scalar; helper() { :; }; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshAliasedName = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nalias $1='fill;'\nf() { local items=scalar; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshDefinedCommand = verifyNot checkInexplicablyUnquoted
+    "#!/bin/zsh\nshow() { print -r -- \"$@\"; }\nf() { local items=scalar; show \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshHiddenInteger = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nf() { noglob integer other; local items=scalar other; other=$n; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshCommandInVariable = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nf() { \"$@\"; local items; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshQualifierBefore = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nf() { print -l f*(e:'typeset -a items':); local items; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshGlobBefore = verifyNot checkInexplicablyUnquoted
+    "#!/bin/zsh\nf() { print -l f*(N); local items; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshPatternBefore = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nf() { print -l $~1; local items; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshSubstitutionBefore = verifyNot checkInexplicablyUnquoted
+    "#!/bin/zsh\nf() { local dir=$(eval \"$1\"); local items; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshEmulateFlags = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nf() { emulate zsh -fc 'typeset -a items'; local items; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshHiddenTrap = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nnoglob trap fill DEBUG\nf() { local items=scalar; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshDisable = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\ndisable -r local\nf() { local items=scalar; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshGlobAssign = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nsetopt globassign extendedglob\nf() { local items; items=^skip; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshNullCommand = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nf() { local items=scalar; > $1; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshRedirectedAssignment = verifyNot checkInexplicablyUnquoted
+    "#!/bin/zsh\nf() { local items=scalar other; other=$1 2> /dev/null; print \"[\"$items\"]\"; }"
 prop_checkInexplicablyUnquotedZsh8 = verify checkInexplicablyUnquoted "#!/bin/zsh\nf() { local info=(a b); print \"[\"$info\"]\"; }"
 prop_checkInexplicablyUnquotedZsh9 = verify checkInexplicablyUnquoted "#!/bin/zsh\nsetopt shwordsplit\ninfo=$(cmd); print \"[\"$info\"]\""
 prop_checkInexplicablyUnquotedZsh10 = verify checkInexplicablyUnquoted "#!/bin/zsh\nf() { setopt localoptions shwordsplit; info=$(cmd); print \"[\"$info\"]\"; }"
@@ -3045,29 +3095,38 @@ checkInexplicablyUnquoted _ _ = return ()
 -- wherever code runs: a function that's called can turn its caller's local
 -- into an array, and so can a builtin, eval, a trap, the code in a glob
 -- qualifier, and a math function, which runs wherever a number is evaluated:
--- in (( )), in a subscript, for -eq in [[ ]] and for the value of an integer.
+-- in (( )), in a subscript, for -eq in [[ ]], for the value of an integer and
+-- for the argument of return. An alias changes the text before it's read as
+-- commands at all.
 -- So this asks for all of:
 -- * A flagless local, typeset or declare in the same list of statements
 --   declares it, as name=value or, in a function, as name. Nothing before it
---   in the scope declares the name too, or runs code that could (eval,
---   source), and neither do the other words and the redirections of the
---   declaration, which zsh expands before it declares anything. So the
---   declaration makes a new scalar there. With a value, it fails if the
---   name is an array.
+--   in the scope declares the name too, or runs code that could: eval or
+--   source, a command whose name isn't known, a glob qualifier with code,
+--   or the pattern in $~name. Neither do the other words and the
+--   redirections of the declaration, which zsh expands before it declares
+--   anything. So the declaration makes a new scalar there. With a value, it
+--   fails if the name is an array.
 -- * From there to the expansion, all that runs in this shell are assignments
 --   of scalars to variables that were declared the same way, more of such
---   declarations, [[ ]] and [ ] on strings and files, return, `command` with
---   an external program, and the command that the expansion is an argument
---   of. return, command and [ only count while the file has no function or
---   alias of that name.
+--   declarations, [[ ]] and [ ] on strings and files, return without a value
+--   or with a number or $?, `command` with an external program, and the
+--   command that the expansion is an argument of. return, command and [ only
+--   count while the file has no function or alias of that name.
 --   Their words may have plain $name expansions, but no flags, subscripts,
---   modifiers, arithmetic or globs, and there's no loop, which could run
---   that command a second time. What a subshell or a substitution runs can't
---   reach the local.
+--   modifiers, arithmetic or globs. There's no loop, which could run that
+--   command a second time, and no redirection without a command, which runs
+--   NULLCMD. What a subshell or a substitution runs can't reach the local.
 -- * Neither the name nor the variables assigned on the way are parameters of
 --   zsh's own, which keep their type when they're made local, or are named
---   in a declaration with flags anywhere in the file. The file sets no trap
---   and has no alias for local, typeset, declare or [[.
+--   in a declaration with flags anywhere in the file, also one behind noglob
+--   or another precommand modifier.
+-- * The file sets neither a trap nor GLOB_ASSIGN, doesn't use disable, and
+--   doesn't assign to the tables of aliases and of functions. Its aliases are
+--   defined without options, so none is global or for a suffix, and none is
+--   for local, typeset, declare, [[ or another reserved word, for always, for
+--   a function of the file, or for a word of the statements from the top of
+--   the scope down to the expansion.
 zshFreshLocalScalar :: Parameters -> Token -> String -> Bool
 zshFreshLocalScalar params token name = fromMaybe False $ do
     let (inside, outside) = break isScope . NE.toList $ getPath (parentMap params) token
@@ -3083,7 +3142,12 @@ zshFreshLocalScalar params token name = fromMaybe False $ do
     let (later, earlier) = break (maybe False (any (declares name)) . declaredBy) (reverse before)
     declaration <- listToMaybe earlier
     args <- declaredBy declaration
-    let above = concatMap zshOwnTokens (drop 1 earlier)
+    -- What runs in this shell above the declaration. A subshell or a
+    -- substitution can't declare anything here.
+    let above = concatMap zshCurrentShellTokens (drop 1 earlier)
+        -- An alias is put in where the text is read, so one for a word of the
+        -- statements down to the expansion can run anything there
+        wordsHere = S.fromList . mapMaybe getLiteralString $ concatMap zshOwnTokens (before ++ [use])
         ordinary n = n `notElem` shellInternalVariables params && n `notElem` arrayVariables
             && not (S.member n flagged) && not (any (mayDeclare n) above)
         declared = S.fromList . filter ordinary . maybe [] (mapMaybe declaredName) . declaredBy
@@ -3107,7 +3171,9 @@ zshFreshLocalScalar params token name = fromMaybe False $ do
         && ordinary name && not (S.member name (zshArrayAssignments params))
         && not (zshRunsInSubshell inside)
         && not (any setsTrap (Map.elems (idMap params)) || any runsCodeHere above)
+        && not (setsZshGlobAssign params || any (`Map.member` zshAssignmentSites params) tables)
         && S.null (S.intersection (definedNames params) (S.fromList ("[[" : declarations)))
+        && not (any (riskyAlias wordsHere) (Map.elems (idMap params)))
         && not (any (unsafe declarer (declared declaration)) aroundName)
         && follow (declared declaration) (reverse later ++ [use])
   where
@@ -3135,12 +3201,27 @@ zshFreshLocalScalar params token name = fromMaybe False $ do
         T_Array {} -> True
         _ -> False
 
+    -- The words that can name the command that runs, each with the words
+    -- after it: the first one, and the next one after a precommand modifier
+    -- or an option of one, as in `noglob typeset -a name`. The command after
+    -- nocorrect or time is a token of its own.
+    named commandWords = case commandWords of
+        w : rest | maybe False (\s -> s `elem` precommands || "-" `isPrefixOf` s) (getLiteralString w) ->
+            (getLiteralString w, rest) : named rest
+        w@(T_NormalWord {}) : rest -> [(getLiteralString w, rest)]
+        _ -> []
+    precommands = "command" : "exec" : "time" : zshPrecommandModifiers
+    -- Whether a simple command runs one of these commands, and its arguments
+    running names t = case t of
+        T_SimpleCommand _ _ commandWords ->
+            listToMaybe [(c, args) | (Just c, args) <- named commandWords, c `elem` names]
+        _ -> Nothing
+
     -- A declaration of any kind that names the variable, or that might: one
     -- with a word that isn't literal
-    mayDeclare n t = case t of
-        T_SimpleCommand _ _ commandWords | maybe False (`elem` typesetFamily) (getCommandName t) ->
-            any (maybe True (== n) . declarationWord) commandWords
-        _ -> False
+    mayDeclare n t = case running typesetFamily t of
+        Just (_, args) -> any (maybe True (== n) . declarationWord) args
+        Nothing -> False
     declarationWord arg = case arg of
         T_Assignment _ _ n _ _ -> Just n
         _ -> getLiteralString arg
@@ -3148,25 +3229,33 @@ zshFreshLocalScalar params token name = fromMaybe False $ do
     -- -a, -i or the two names of typeset -T, and in those of integer, float,
     -- readonly, export and private
     flagged = S.fromList $ concat
-        [mapMaybe declarationWord commandWords
-        | t@(T_SimpleCommand _ _ commandWords) <- Map.elems (idMap params)
-        , Just c <- [getCommandName t], c `elem` typesetFamily
-        , c `notElem` declarations || not (all (isJust . declaredName) (drop 1 commandWords))]
-    -- A trap can run between any two commands
+        [mapMaybe declarationWord args
+        | Just (c, args) <- map (running typesetFamily) (Map.elems (idMap params))
+        , c `notElem` declarations || not (all (isJust . declaredName) args)]
+    -- A trap can run between any two commands, and disable can take away the
+    -- reserved words and the builtins that this rests on
     setsTrap t = case t of
         T_Function _ _ _ function _ -> "TRAP" `isPrefixOf` function
-        T_SimpleCommand {} -> getCommandName t == Just "trap"
-        _ -> False
-    -- Code that runs in this scope, where it could declare a local
+        _ -> isJust (running ["trap", "disable"] t)
+    -- Code that runs in this scope, where it could declare a local: eval and
+    -- the like, a command whose name isn't known, the code of a glob
+    -- qualifier, as in *(e:code:) and *(+function), and what a pattern from
+    -- $~name holds
     runsCodeHere t = case t of
-        T_SimpleCommand _ _ commandWords -> case getCommandName t of
-            Just c | c `elem` ["eval", "source", "."] -> True
-            Just "emulate" -> any (maybe True (== "-c") . getLiteralString) commandWords
-            _ -> False
+        T_SimpleCommand _ _ commandWords -> any (isNothing . fst) (named commandWords)
+            || isJust (running ["eval", "source", "."] t)
+            || maybe False (any (maybe True optionC . getLiteralString) . snd) (running ["emulate"] t)
+        T_Extglob _ _ contents -> any (maybe True (any (`elem` "e+")) . getLiteralString) contents
+        T_DollarBraced _ _ l -> '~' `elem` concat (oversimplify l)
         _ -> False
+    -- emulate -c code, also as -fc
+    optionC s = take 1 s `elem` ["-", "+"] && 'c' `elem` s
 
     unsafe own fresh x = case x of
-        T_SimpleCommand id _ commandWords -> Just id /= own && not (safeCommand commandWords)
+        -- A redirection without a command or an assignment runs NULLCMD or
+        -- READNULLCMD, which can be a function
+        T_SimpleCommand id assignments commandWords -> null assignments && null commandWords
+            || Just id /= own && not (safeCommand commandWords)
         -- The value of an integer is evaluated as a number, so the target has
         -- to be one of the plain locals.
         T_Assignment _ _ target indices value ->
@@ -3195,11 +3284,43 @@ zshFreshLocalScalar params token name = fromMaybe False $ do
         cmd : args -> case getLiteralString cmd of
             Just "command" -> externalCommands
                 && maybe False (not . ("-" `isPrefixOf`)) (listToMaybe args >>= getLiteralString)
-            Just "return" -> not (S.member "return" (definedNames params))
+            Just "return" -> not (S.member "return" (definedNames params)) && all statusWord args
             Just c | c `elem` declarations -> all (maybe False (/= name) . declaredName) args
             _ -> False
     -- Native zsh's `command` only runs an external program, never a function
     externalCommands = not (zshMayRunCommandBuiltin (rootNode params) || S.member "command" (definedNames params))
+    -- return evaluates its argument as a number, which can call a function
+    statusWord arg = case getWordParts arg of
+        [T_Literal _ s] -> not (null s) && all isDigit s
+        [T_DollarBraced _ _ l] -> concat (oversimplify l) == "?"
+        _ -> False
+
+    -- The tables that define an alias or a function when they're assigned to
+    tables = ["aliases", "galiases", "saliases", "functions"]
+    -- An alias command that can change what the statements with these words
+    -- do: with an option, as for a global or a suffix alias, or for a name
+    -- that can't be read here, that is a reserved word or a function of the
+    -- file, or that is one of the words. A word without = only lists.
+    riskyAlias wordsHere t = case running ["alias"] t of
+        Just (_, args) -> any risky args
+        Nothing -> False
+      where
+        risky arg =
+            let text = getLiteralStringDef "\0" arg
+                (aliased, value) = break (== '=') text
+            in take 1 text `elem` ["-", "+"] || '\0' `elem` aliased
+                || not (null value) && (null aliased || not (all plainChar aliased)
+                    || aliased `elem` reservedWords || S.member aliased functionNames
+                    || S.member aliased wordsHere)
+    -- A name with other characters can stand for a word that isn't plain
+    -- text here, such as $cmd
+    plainChar c = isAlphaNum c || c `elem` "_-."
+    functionNames = S.fromList [function | T_Function _ _ _ function _ <- Map.elems (idMap params)]
+    -- zsh's reserved words, without !, [[, { and }, and with always, which is
+    -- read as a word after }
+    reservedWords = ["case", "coproc", "declare", "do", "done", "elif", "else", "end", "esac", "export", "fi",
+        "float", "for", "foreach", "function", "if", "integer", "local", "nocorrect", "readonly", "repeat",
+        "select", "then", "time", "typeset", "until", "while", "always"]
 
 prop_checkTildeInQuotes1 = verify checkTildeInQuotes "var=\"~/out.txt\""
 prop_checkTildeInQuotes2 = verify checkTildeInQuotes "foo > '~/dir'"
