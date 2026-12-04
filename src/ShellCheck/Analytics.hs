@@ -4006,6 +4006,12 @@ prop_checkUnusedZshFunctionBuiltinSource = verifyNotTree checkUnusedAssignments
 -- zsh: a local that a function from elsewhere with the same prefix reads
 prop_checkUnusedZshCalledHelper = verifyNotTree checkUnusedAssignments
     "#!/bin/zsh\nf() { local ZSHZ_LOCK_TIMEOUT=30; _zshz_precmd; }; f"
+prop_checkUnusedZshGlobalForHelper = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nf() { ZSHZ_LOCK_TIMEOUT=30; _zshz_precmd; }; f"
+prop_checkUnusedZshGlobalNoHelper = verifyTree checkUnusedAssignments
+    "#!/bin/zsh\nf() { ZSHZ_LOCK_TIMEOUT=30; print done; }; f"
+prop_checkUnusedZshTypoForHelper = verifyTree checkUnusedAssignments
+    "#!/bin/zsh\nf() { ZSHZ_LOCK_TIMEOUTS=30; _zshz_precmd; print $ZSHZ_LOCK_TIMEOUT; }; f"
 prop_checkUnusedZshDefinedHelper = verifyTree checkUnusedAssignments
     "#!/bin/zsh\n_zshz_precmd() { :; }\nf() { local ZSHZ_LOCK_TIMEOUT=30; _zshz_precmd; }; f"
 prop_checkUnusedZshOtherHelper = verifyTree checkUnusedAssignments
@@ -4052,13 +4058,17 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
             || isSharedGlobal name token || isUsedByName name || intentionallyDiscarded name token
             || shadowsExternalParameter name token || isSettingFor name token)
 
-    -- A function sees its caller's locals. A test that sets ZSHZ_LOCK_TIMEOUT
-    -- and calls _zshz_precmd from the plugin it tests sets it for that function.
-    isSettingFor name token = S.member name localNames && fromMaybe False (do
+    -- A function sees its caller's variables, locals too. A test that sets
+    -- ZSHZ_LOCK_TIMEOUT and calls _zshz_precmd from the plugin it tests sets it
+    -- for that function. One that's almost the name of a variable that's used
+    -- here is still reported, as for shared globals.
+    isSettingFor name token = fromMaybe False $ do
         guard $ all isUpper (take 1 name) && all (\c -> isUpper c || isDigit c || c == '_') name
         stem <- pluginStem name
+        callees <- Map.lookup (scopeOf token) outsideCalls
+        guard . not $ any (isSimilar name) usedNames
         let prefixes = [map toLower stem ++ "_", map toLower stem ++ "-"]
-        return $ any (callsWithPrefix prefixes (scopeOf token)) tokens)
+        return $ any (\callee -> any (`isPrefixOf` callee) prefixes) callees
     -- The plugin's part of a name like ZSHZ_LOCK_TIMEOUT. ZSH_ is zsh's own
     -- prefix, so in ZSH_AI_SENTINEL it's ZSH_AI.
     pluginStem name = case break (== '_') name of
@@ -4067,13 +4077,10 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
             _ -> Nothing
         (stem, '_':_:_) | length stem >= 3 -> Just stem
         _ -> Nothing
-    callsWithPrefix prefixes scope x = case x of
-        T_SimpleCommand {} | scopeOf x == scope -> fromMaybe False $ do
-            callee <- getCommandName x
-            guard . not $ S.member callee (definedNames params)
-            let bare = map toLower $ dropWhile (`elem` "_-.") callee
-            return $ any (`isPrefixOf` bare) prefixes
-        _ -> False
+    -- The commands that each scope runs and the file doesn't define, lowercased
+    -- and without their leading _, - and .
+    outsideCalls = Map.fromListWith (++) [(scopeOf x, [map toLower $ dropWhile (`elem` "_-.") callee]) |
+        x@T_SimpleCommand {} <- tokens, Just callee <- [getCommandName x], not $ S.member callee (definedNames params)]
 
     -- A declared discard destination in read consumes a field, and one in
     -- zparseopts takes the options that aren't needed. The same

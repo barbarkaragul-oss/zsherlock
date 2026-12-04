@@ -19,9 +19,10 @@
 - zsh: SC2034 no longer reports a local that a function shares with a file
   it loads with `builtin source "$file"`, a local with a capital letter, like
   `AUTOENV_IN_ENVFILE`, in the body of an autoloaded function that sources a
-  file named by an expansion, or a local named like `ZSHZ_LOCK_TIMEOUT` before
-  a call to a function from elsewhere named `zshz_...` or `_zshz_...`, which
-  sees it (for `ZSH_AI_X` that's `zsh_ai_...`)
+  file named by an expansion, or a variable named like `ZSHZ_LOCK_TIMEOUT`
+  that is set in the same function as a call to a function from elsewhere
+  named `zshz_...` or `_zshz_...`, which sees it (for `ZSH_AI_X` that's
+  `zsh_ai_...`)
 - zsh: a quoted `~/` in a message (an `echo`, `print` or `printf` argument
   with a space) or in an argument of an `assert...` command is text, not a
   path (SC2088)
