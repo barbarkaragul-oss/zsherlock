@@ -3013,6 +3013,14 @@ prop_checkInexplicablyUnquotedZshNullCommand = verify checkInexplicablyUnquoted
     "#!/bin/zsh\nf() { local items=scalar; > $1; print \"[\"$items\"]\"; }"
 prop_checkInexplicablyUnquotedZshRedirectedAssignment = verifyNot checkInexplicablyUnquoted
     "#!/bin/zsh\nf() { local items=scalar other; other=$1 2> /dev/null; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshContinueOnError = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nsetopt continueonerror\nlocal items=scalar\nprint \"[\"$items\"]\""
+prop_checkInexplicablyUnquotedZshContinueOnErrorInFunction = verifyNot checkInexplicablyUnquoted
+    "#!/bin/zsh\nsetopt continueonerror\nf() { local items=scalar; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshEvaluatedStyle = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nzstyle -e ':ctx' style 'typeset -a items; reply=(yes)'\nf() { zstyle -t ':ctx' style; local items; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshPlainStyle = verifyNot checkInexplicablyUnquoted
+    "#!/bin/zsh\nzstyle ':ctx' style yes\nf() { zstyle -t ':ctx' style; local items; print \"[\"$items\"]\"; }"
 prop_checkInexplicablyUnquotedZsh8 = verify checkInexplicablyUnquoted "#!/bin/zsh\nf() { local info=(a b); print \"[\"$info\"]\"; }"
 prop_checkInexplicablyUnquotedZsh9 = verify checkInexplicablyUnquoted "#!/bin/zsh\nsetopt shwordsplit\ninfo=$(cmd); print \"[\"$info\"]\""
 prop_checkInexplicablyUnquotedZsh10 = verify checkInexplicablyUnquoted "#!/bin/zsh\nf() { setopt localoptions shwordsplit; info=$(cmd); print \"[\"$info\"]\"; }"
@@ -3106,7 +3114,9 @@ checkInexplicablyUnquoted _ _ = return ()
 --   or the pattern in $~name. Neither do the other words and the
 --   redirections of the declaration, which zsh expands before it declares
 --   anything. So the declaration makes a new scalar there. With a value, it
---   fails if the name is an array.
+--   fails if the name is an array, and zsh leaves the function or the file
+--   there. Only a script that has set CONTINUE_ON_ERROR goes on, with its
+--   next statement at the top level.
 -- * From there to the expansion, all that runs in this shell are assignments
 --   of scalars to variables that were declared the same way, more of such
 --   declarations, [[ ]] and [ ] on strings and files, return without a value
@@ -3121,12 +3131,13 @@ checkInexplicablyUnquoted _ _ = return ()
 --   zsh's own, which keep their type when they're made local, or are named
 --   in a declaration with flags anywhere in the file, also one behind noglob
 --   or another precommand modifier.
--- * The file sets neither a trap nor GLOB_ASSIGN, doesn't use disable, and
---   doesn't assign to the tables of aliases and of functions. Its aliases are
---   defined without options, so none is global or for a suffix, and none is
---   for local, typeset, declare, [[ or another reserved word, for always, for
---   a function of the file, or for a word of the statements from the top of
---   the scope down to the expansion.
+-- * The file sets neither a trap nor GLOB_ASSIGN, doesn't use disable,
+--   defines no style with zstyle -e, which is code that runs wherever the
+--   style is looked up, and doesn't assign to the tables of aliases and of
+--   functions. Its aliases are defined without options, so none is global or
+--   for a suffix, and none is for local, typeset, declare, [[ or another
+--   reserved word, for always, for a function of the file, or for a word of
+--   the statements from the top of the scope down to the expansion.
 zshFreshLocalScalar :: Parameters -> Token -> String -> Bool
 zshFreshLocalScalar params token name = fromMaybe False $ do
     let (inside, outside) = break isScope . NE.toList $ getPath (parentMap params) token
@@ -3193,9 +3204,12 @@ zshFreshLocalScalar params token name = fromMaybe False $ do
         _ -> mfilter isVariableName $ getLiteralString arg
     declares n arg = declaredName arg == Just n
     -- At the top of a file, a name without a value can be one that a file
-    -- sourced before has already made an array.
+    -- sourced before has already made an array. With a value the declaration
+    -- fails then, and zsh leaves the file there, unless it's a script that
+    -- has set CONTINUE_ON_ERROR.
     scalarForm scope arg = case arg of
         T_Assignment _ _ _ _ value -> not (isArray value)
+            && (isFunctionOrAnonymous scope || not (setsZshContinueOnError params))
         _ -> isFunctionOrAnonymous scope
     isArray x = case x of
         T_Array {} -> True
@@ -3233,10 +3247,13 @@ zshFreshLocalScalar params token name = fromMaybe False $ do
         | Just (c, args) <- map (running typesetFamily) (Map.elems (idMap params))
         , c `notElem` declarations || not (all (isJust . declaredName) args)]
     -- A trap can run between any two commands, and disable can take away the
-    -- reserved words and the builtins that this rests on
+    -- reserved words and the builtins that this rests on. A style defined
+    -- with zstyle -e is code that runs in the scope of the command that looks
+    -- the style up, where it can declare a local or set a trap.
     setsTrap t = case t of
         T_Function _ _ _ function _ -> "TRAP" `isPrefixOf` function
         _ -> isJust (running ["trap", "disable"] t)
+            || (running ["zstyle"] t >>= listToMaybe . snd >>= getLiteralString) == Just "-e"
     -- Code that runs in this scope, where it could declare a local: eval and
     -- the like, a command whose name isn't known, the code of a glob
     -- qualifier, as in *(e:code:) and *(+function), and what a pattern from

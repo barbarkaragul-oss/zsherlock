@@ -124,6 +124,9 @@ data Parameters = Parameters {
     -- Whether a visible zsh option change enables GLOB_ASSIGN or disables EQUALS.
     setsZshGlobAssign :: Bool,
     unsetsZshEquals :: Bool,
+    -- Whether a zsh script sets CONTINUE_ON_ERROR, with which it goes on with
+    -- its next statement after a fatal error
+    setsZshContinueOnError :: Bool,
     -- Whether a zsh script makes unset parameters an error
     unsetsZshUnset :: Bool,
     -- zsh: errexit, pipefail and allexport turned on in each function, by
@@ -329,6 +332,7 @@ makeParameters spec = params
         hasZshMultios =
             shellType params == Zsh && not (containsZshMultiosOff root),
         setsZshGlobAssign = shellType params == Zsh && zshSets "globassign",
+        setsZshContinueOnError = shellType params == Zsh && zshSets "continueonerror",
         unsetsZshEquals = shellType params == Zsh && ZshUnsetOption "equals" `elem` zshChanges,
         unsetsZshUnset = shellType params == Zsh && ZshUnsetOption "unset" `elem` zshChanges,
         zshLocalOptionScopes =
