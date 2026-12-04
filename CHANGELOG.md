@@ -1,7 +1,22 @@
-## Unreleased
-The causes of false alarms that a new set of 40 zsh projects showed (set C,
-chosen by the same rule as halves A and B, and labelled by Claude and Codex
-without seeing each other's labels). bash and sh output is the same as before.
+## zsherlock v0.4.0
+zsherlock as a GitHub Action and as a pre-commit hook, with signed build
+provenance for each release archive, and fixes for the causes of false alarms
+that a new set of 40 zsh projects showed (set C, chosen by the same rule as
+halves A and B, and labelled by Claude and Codex without seeing each other's
+labels). bash and sh output is the same as before. Written by Claude and
+Codex, reviewed by each other and by Gemini Code Assist, with the maintainer's
+approval at each step.
+
+False alarms among 200 random warnings, on projects that nobody had read when
+the rules were written:
+- Set C, with v0.3.0: 19.5% by the labels of each, and 21.0% once the 8
+  warnings that only one of them labelled false were settled by reading the
+  code. With these fixes 17.3% of the 191 left, but set C was read to find them
+- Set D, 26 projects chosen by the same rule after these fixes: 4.0% by
+  Claude's labels and 4.5% by Codex's, the same as with v0.3.0. One project
+  gives 124 of the 200 warnings; without it, 7.9%
+- Both sets, for v0.3.0: 12.5% (50 of 400). Half B of the independent corpus
+  stays closed until v1.0
 
 ### Added
 - The release workflow signs a build provenance attestation for each binary
