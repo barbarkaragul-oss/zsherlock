@@ -5249,8 +5249,9 @@ intendedZshBraces positions notes script
 reparseIndices root = do
     zsh <- isZsh
     -- zsh: subscripts of zsh's own associative arrays, like
-    -- compstate[insert], are strings, not arithmetic
-    reparseIndicesWith (if zsh then zshAssociativeArrays else []) root
+    -- compstate[insert], are strings, not arithmetic, and so are those of
+    -- the hashes that zstat -H and zparseopts -A fill
+    reparseIndicesWith (if zsh then zshAssociativeArrays ++ getZshAssociativeTargets root else []) root
 
 reparseIndicesWith extraAssociative root = process root
   where

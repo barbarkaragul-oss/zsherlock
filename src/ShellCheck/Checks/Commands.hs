@@ -924,6 +924,17 @@ prop_checkPrintfVar22 = verify checkPrintfVar "printf '%s\n%s' foo"
 prop_checkPrintfVar23 = verifyNot checkPrintfVar "printf -vTODAY '%(%Y)T'"
 prop_checkPrintfVarZsh = verifyNot checkPrintfVar "#!/bin/zsh\nprintf '%s=%s\\n' \"${(@kv)map}\""
 prop_checkPrintfVarBashFlags = verify checkPrintfVar "printf '%s=%s\\n' \"${(@kv)map}\""
+prop_checkPrintfVarZshWrapper = verifyNot checkPrintfVar "#!/bin/zsh\nf() { (>&2 printf \"$@\"); }"
+prop_checkPrintfVarZshBracedWrapper = verifyNot checkPrintfVar "#!/bin/zsh\nf() { printf \"${@}\"; }"
+prop_checkPrintfVarBashWrapper = verify checkPrintfVar "#!/bin/bash\nf() { printf \"$@\"; }"
+prop_checkPrintfVarZshEscapes = verifyNot checkPrintfVar "#!/bin/zsh\nRED=\"\\e[31m\"\nNORMAL=\"\\e[0m\"\nprintf \"Run ${RED}mkvenv${NORMAL} here\\n\""
+prop_checkPrintfVarZshEscapeDeclared = verifyNot checkPrintfVar "#!/bin/zsh\nlocal RED\nRED=\"\\e[31m\"\nprintf \"${RED}\""
+prop_checkPrintfVarZshText = verify checkPrintfVar "#!/bin/zsh\nname=\"world\"\nprintf \"Hello ${name}\\n\""
+prop_checkPrintfVarZshPercent = verify checkPrintfVar "#!/bin/zsh\nRED=\"\\e[31m%\"\nprintf \"${RED}\""
+prop_checkPrintfVarZshReassigned = verify checkPrintfVar "#!/bin/zsh\nRED=\"\\e[31m\"\nRED=$1\nprintf \"${RED}\""
+prop_checkPrintfVarZshUnknown = verify checkPrintfVar "#!/bin/zsh\nprintf \"${RED}text\""
+prop_checkPrintfVarZshOtherPart = verify checkPrintfVar "#!/bin/zsh\nRED=\"\\e[31m\"\nprintf \"${RED}$(date)\""
+prop_checkPrintfVarBashEscapes = verify checkPrintfVar "#!/bin/bash\nRED=\"\\e[31m\"\nprintf \"${RED}\""
 
 checkPrintfVar = CommandCheck (Exactly "printf") (f . arguments) where
     f (doubledash:rest) | getLiteralString doubledash == Just "--" = f rest
@@ -959,12 +970,39 @@ checkPrintfVar = CommandCheck (Exactly "printf") (f . arguments) where
                         "This format string has " ++ show formatCount ++ " " ++ pluraliseIfMany "variable" formatCount ++
                         ", but is passed " ++ show argCount ++ pluraliseIfMany " argument" argCount ++ "."
 
-        unless ('%' `elem` concat (oversimplify format) || isLiteral format) $
+        unless ('%' `elem` concat (oversimplify format) || isLiteral format || zshKnownFormat params format) $
           info (getId format) 2059
               "Don't use variables in the printf format string. Use printf '..%s..' \"$foo\"."
       where
         onlyTrailingTs format argCount =
             all (== 'T') $ drop argCount format
+
+    -- zsh: a wrapper passes its caller's format on with printf "$@", and
+    -- RED="\e[31m"; printf "${RED}" is there for printf to turn the escapes
+    -- into a color. printf '%s' "$RED" would print them as they are.
+    zshKnownFormat params format = isNativeZsh params &&
+        case getWordParts format of
+            [T_DollarBraced _ _ l] | concat (oversimplify l) `elem` ["@", "*", "argv[@]", "argv[*]"] -> True
+            parts -> all (escapePart params) parts && any isBraced parts
+    isBraced t = case t of
+        T_DollarBraced {} -> True
+        _ -> False
+    escapePart params part = case part of
+        T_Literal {} -> True
+        T_DollarBraced _ _ l -> holdsEscapes params . getBracedReference . concat $ oversimplify l
+        _ -> False
+    -- Every value given to the variable is literal text with an escape and no
+    -- format of its own. A bare declaration gives none.
+    holdsEscapes params name = fromMaybe False $ do
+        kinds <- mapM escapeValue [dataType | Assignment (_, _, n, dataType) <- variableFlow params, n == name]
+        return $ or kinds
+    escapeValue dataType = case dataType of
+        DataString SourceDeclaration -> Just False
+        DataString (SourceFrom [value]) -> do
+            text <- getLiteralString value
+            guard $ '\\' `elem` text && '%' `notElem` text
+            return True
+        _ -> Nothing
 
 
 prop_checkGetPrintfFormats1 = getPrintfFormats "%s" == "s"

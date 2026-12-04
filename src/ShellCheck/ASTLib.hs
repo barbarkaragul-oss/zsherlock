@@ -741,6 +741,24 @@ getAssociativeArrays t =
             T_Assignment _ _ name _ _ -> return name
             _ -> Nothing
 
+-- zsh: names that zstat -H and zparseopts -A fill as associative arrays
+getZshAssociativeTargets t =
+    nub . execWriter $ doAnalysis f t
+  where
+    f :: Token -> Writer [String] ()
+    f t@T_SimpleCommand {} = sequence_ $ do
+        name <- getCommandName t
+        flag <- lookup name [("zstat", 'H'), ("stat", 'H'), ("zparseopts", 'A')]
+        args <- drop 1 <$> getCommandArgv t
+        return . tell $ do
+            option : next : _ <- tails args
+            Just s <- [getLiteralString option]
+            guard $ "-" `isPrefixOf` s && not ("--" `isPrefixOf` s) && last s == flag
+            Just target <- [getLiteralString next]
+            guard $ isVariableName target
+            return target
+    f _ = return ()
+
 -- A Pseudoglob is a wildcard pattern used for checking if a match can succeed.
 -- For example, [[ $(cmd).jpg == [a-z] ]] will give the patterns *.jpg and ?, which
 -- can be proven never to match.
