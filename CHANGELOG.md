@@ -1,34 +1,38 @@
 ## Unreleased
 
 ### Fixed
-- zsh: `$(echo $x)` in a list of words (the arguments of a command, an array,
-  `for` or `select`) no longer gets SC2116 when `$x` is a string: zsh splits
-  the output of the command substitution but not `$x`, so there the echo is
-  what splits it. Arrays, `${=x}`, quoted output, assignments and scripts
-  that set `shwordsplit` still get it
+- zsh: `$(echo $x)` that is a whole word in a list of words (the arguments of a
+  command, an array, `for` or `select`) no longer gets SC2116 when `$x` is a
+  plain string: native zsh splits the output of the command substitution but
+  not `$x`, so there the echo is what splits it. A name that is ever set to an
+  array, `${=x}` and other expansions, quoted output, here-strings,
+  redirections, assignments, files or functions that turn on `shwordsplit` or
+  emulate sh, and a literal value that was just set with an IFS that doesn't
+  split it still get it
 - zsh: a command whose name starts with a dash no longer gets SC2215 when the
-  file defines a function by that name, like antigen's `--plugin-git`, or
-  when the name is built from parts, like `-antigen-$ext-execute`
-- zsh: `zstat -H` and `zparseopts -A` fill associative arrays, so their
-  subscripts are keys: `$(( st[mode] & 077 ))` no longer reads a variable
-  `mode` (SC2154)
-- zsh: `printf "$@"` in a wrapper passes its caller's format on, and a
-  variable whose values are all text with an escape and no `%`, like
-  `RED="\e[31m"`, is in the format for printf to turn into a colour: neither
-  gets SC2059 any more
-- zsh: SC2034 no longer reports a local that a function shares with a file
-  it loads with `builtin source "$file"`, a local with a capital letter, like
-  `AUTOENV_IN_ENVFILE`, in the body of an autoloaded function that sources a
-  file named by an expansion, or a variable named like `ZSHZ_LOCK_TIMEOUT`
-  that is set in the same function as a call to a function from elsewhere
-  named `zshz_...` or `_zshz_...`, which sees it (for `ZSH_AI_X` that's
-  `zsh_ai_...`)
-- zsh: a quoted `~/` in a message (an `echo`, `print` or `printf` argument
-  with a space) or in an argument of an `assert...` command is text, not a
-  path (SC2088)
-- zsh: `_message` whose names are all ALL-CAPS ones that the file doesn't
-  set, like `$REVIEW_BASE`, names an environment variable for the user, not an
-  expansion (SC2016); completion variables like `$PREFIX` still get it
+  file defines a function by that name, like antigen's `--plugin-git`, unless
+  the statement before removed it with `unfunction` or `unset -f`, or when the
+  name is built as `-prefix-$var-suffix` and the file defines a function with
+  that prefix and suffix, like `-antigen-$ext-execute`
+- zsh: `zstat -H`, `builtin stat -H` and `zparseopts -A` fill associative
+  arrays, so in the statement right after them the subscripts of that name are
+  keys: `zstat -H st file; print $(( st[mode] & 077 ))` no longer reads a
+  variable `mode` (SC2154). A name that the file sets as a whole, a command
+  that the file redefines and a bare `stat`, which may be the system's, don't
+  count
+- zsh: `printf "$@"` alone, in a function that doesn't set `argv`, passes its
+  caller's format on, and a variable whose value is a terminal escape like
+  `RED="\e[31m"`, set right before the printf or only at the top level of the
+  file before it, is in the format for printf to turn into a colour: neither
+  gets SC2059 any more. `"$*"`, a value with `%` or from `$'...'`, and a
+  variable that is set anywhere else still get it
+- zsh: going by the wording, a quoted `~/` is text, not a path (SC2088), in an
+  assertion like `assert_eq` whose message says that it prints or displays `~`,
+  and in `echo`, `print` or `printf` text that says ` is deprecated` and isn't
+  captured or redirected
+- zsh: going by the wording, `_message 'uses $REVIEW_BASE env var'` names an
+  environment variable for the user, not an expansion (SC2016): only
+  "$NAME env var" and "environment variable $NAME" do that
 
 ## zsherlock v0.4.0
 zsherlock as a GitHub Action and as a pre-commit hook, with signed build
