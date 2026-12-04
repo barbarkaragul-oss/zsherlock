@@ -76,8 +76,79 @@ ShellCheck's documentation of each warning applies, for example
 For compatibility, zsherlock reads `# shellcheck disable=...` directives, `.shellcheckrc`
 files and `SHELLCHECK_OPTS` like ShellCheck does. The second line of `zsherlock --version` is
 ShellCheck's `version:` line, with the version of ShellCheck that zsherlock is built on.
-Editor plugins that let you choose the ShellCheck program and read that line can use
-zsherlock: point the setting at `zsherlock`.
+Editor plugins for ShellCheck can run zsherlock in its place: [doc/editors.md](doc/editors.md)
+has the settings for VS Code, ALE, nvim-lint, Flycheck and Emacs's Flymake.
+
+### In a GitHub workflow
+
+From v0.4.0 on, this repository is also a GitHub Action, for Linux, macOS and Windows
+runners. It downloads a zsherlock release, checks the download against its SHA-512 sum and
+its build provenance, and runs zsherlock on the zsh files that git tracks: the files that
+zsherlock itself checks as zsh, by their `#!` line, by their name (`.zsh`, `.zsh-theme`,
+`.zshrc` and the other startup files) or by a first line of `#compdef` or `#autoload`.
+Warnings show as annotations on the files, and the step fails when zsherlock reports
+anything at or above the severity it is given (`-S`, all of them by default).
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: barbarkaragul-oss/zsherlock@v0.4.0
+        with:
+          args: -S warning
+
+The inputs, all optional:
+
+- `files`: the files to check, one per line, instead of the search. The search does not
+  find a file that is zsh only by a `# shellcheck shell=zsh` directive, a `.shellcheckrc`
+  or an `-s` option in `args`: name such a file here.
+- `path`: the folder or file to search, `.` by default.
+- `args`: more zsherlock options, such as `-S warning` or `-e SC1091`, split at spaces and
+  line breaks. The action gives zsherlock the files and the output format, so `args` cannot
+  name files or hold `--files-from`, `--version`, `--help` or `--list-optional`.
+  `SHELLCHECK_OPTS` is not used.
+- `version`: the release to run, by default the action's own: `@v0.4.0` runs v0.4.0.
+- `verify-provenance`: `true` by default. The check needs the GitHub CLI, which GitHub's
+  runners have; set it to `false` on a runner without it.
+
+The output `files-checked` is the number of files checked. Where there are many warnings,
+GitHub shows only some of them as annotations; the step's log lists them all. To be sure
+that a later change to the tag cannot change the action, give its full commit instead of
+`v0.4.0`, as this repository does with the actions it uses.
+
+On a Windows runner, Git checks text files out with CRLF line endings unless the
+repository's `.gitattributes` says otherwise, and zsherlock, like ShellCheck, reports each
+carriage return (SC1017). Keep the zsh files' LF endings with lines such as
+`*.zsh text eol=lf` in `.gitattributes`, or with `git config --global core.autocrlf false`
+in a step before `actions/checkout`.
+
+### With pre-commit
+
+From v0.4.0 on, this repository is also a hook for [pre-commit](https://pre-commit.com/). It
+runs the zsherlock on your `PATH` (install it as above) on those of pre-commit's text files
+that zsherlock checks as zsh, found by the same rules as the GitHub Action's search:
+
+    repos:
+      - repo: https://github.com/barbarkaragul-oss/zsherlock
+        rev: v0.4.0
+        hooks:
+          - id: zsherlock
+            args: [-S, warning, --]
+
+`rev` is the version of the hook, not of the program. pre-commit puts the hook's `args` before
+the file names, so `args`, if you give them, are zsherlock's options, each with its value, and
+then `--`, which ends them. Without the `--`, or with something in `args` that is not an
+option for checking, such as a file name or `--version`, the hook stops with a message. With a
+shell among the options, the hook checks every file that pre-commit gives it, as that shell,
+so choose the files yourself, as for autoload functions with no `#!` line:
+
+          - id: zsherlock
+            files: ^functions/
+            args: [--shell=zsh, --]
+
+The hook is a POSIX `sh` script. On Windows it needs Git's `sh`: Git for Windows puts it on
+`PATH` when it runs the hook for `git commit`, but to call `pre-commit run` from PowerShell or
+Command Prompt, add Git's `usr\bin` folder to `PATH`. Git for Windows also checks text files
+out with CRLF line endings unless told otherwise, and zsherlock reports each carriage return:
+keep the zsh files' LF endings as for the GitHub Action.
 
 ## How good it is
 

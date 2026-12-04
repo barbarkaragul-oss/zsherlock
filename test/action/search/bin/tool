@@ -1,0 +1,3 @@
+#!/usr/bin/env zsh
+# A program: found by its #! line.
+print -r -- "${1:-no arguments}"

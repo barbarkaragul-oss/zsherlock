@@ -1,0 +1,2 @@
+Not a script, though it mentions zsh: the action must leave it out.
+cd "$1"

@@ -1,0 +1,149 @@
+name: Try the GitHub Action
+
+# The action in action.yml, as a user's workflow runs it, on each system GitHub has a runner for,
+# and the pre-commit hook. It downloads published releases (the newest, and v0.3.0 for fixed
+# results), so a pull request can try it before a new release exists. Like try_programs, not for
+# pushes to other branches: their pull requests run it.
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  try_action:
+    name: Try the action (${{ matrix.runner }})
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Find the newest release
+        id: newest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # The repository that the action downloads from, also in a fork.
+        run: |
+          tag=$(gh release view --repo barbarkaragul-oss/zsherlock --json tagName --jq .tagName)
+          if ! [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "The newest release of barbarkaragul-oss/zsherlock has no version tag: '$tag'" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      # From v0.4.0 on, this also checks the download's build provenance.
+      - name: The newest release passes a clean file
+        id: clean
+        uses: ./
+        with:
+          version: ${{ steps.newest.outputs.tag }}
+          files: test/action/clean.zsh
+
+      - name: A file with a fault fails
+        id: fault
+        continue-on-error: true
+        uses: ./
+        with:
+          version: v0.3.0
+          files: |
+            test/action/clean.zsh
+            test/action/fault.zsh
+
+      - name: A warning below the asked severity passes
+        id: severity
+        uses: ./
+        with:
+          version: v0.3.0
+          files: test/action/fault.zsh
+          args: -S error
+
+      - name: The search finds the zsh files and only those
+        id: search
+        uses: ./
+        with:
+          version: v0.3.0
+          path: test/action/search
+
+      # The pre-commit hook in .pre-commit-hooks.yaml, as pre-commit runs it from this commit,
+      # with the zsherlock that the steps above put on PATH.
+      - name: Set up Python for pre-commit
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: The pre-commit hook takes the zsh files and zsherlock's options
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check --quiet pre-commit==4.7.0
+          # pre-commit runs the hook with the sh on PATH: on Windows, Git's.
+          if [ "$RUNNER_OS" = Windows ]; then
+            PATH="$(dirname "$(command -v sh)"):$PATH"
+            export PATH
+          fi
+          # pre-commit fetches this commit from the checkout; a branch lets it fetch the commit
+          # even where it cannot ask for the commit alone.
+          rev=$(git rev-parse HEAD)
+          git update-ref refs/heads/zsherlock-hook-test "$rev"
+          hook() {  # the hook's args as JSON, or null for the hook's own, then the files
+            python - "$rev" "$1" > "$RUNNER_TEMP/hook.yaml" <<'PY'
+          import json, os, sys
+          hook = {"id": "zsherlock"}
+          args = json.loads(sys.argv[2])
+          if args is not None:
+              hook["args"] = args
+          repo = {"repo": os.environ["GITHUB_WORKSPACE"], "rev": sys.argv[1], "hooks": [hook]}
+          print(json.dumps({"repos": [repo]}))
+          PY
+            shift
+            status=0
+            python -m pre_commit run --config "$RUNNER_TEMP/hook.yaml" --verbose --files "$@" \
+              > "$RUNNER_TEMP/hook.txt" 2>&1 || status=$?
+            cat "$RUNNER_TEMP/hook.txt"
+          }
+          checked() {  # the files that the checkstyle output lists, sorted
+            # It writes each character but ASCII letters, digits, space, . and / as &#N;.
+            grep -o "<file name='[^']*'" "$RUNNER_TEMP/hook.txt" | sed "s/^<file name='//; s/'\$//" |
+              perl -pe 's/&#([0-9]+);/chr($1)/ge' | LC_ALL=C sort | paste -s -d ' ' -
+          }
+          ok=true
+          s=test/action/search
+          # -S error lets fault.zsh's warning pass; checkstyle lists each file that was checked.
+          hook '["-S", "error", "--format=checkstyle", "--"]' test/action/fault.zsh "$s/plugin.zsh" \
+            "$s/theme.zsh-theme" "$s/.zshrc" "$s/bin/tool" "$s/functions/_tool" "$s/script.sh" "$s/notes.txt"
+          want="test/action/fault.zsh $s/.zshrc $s/bin/tool $s/functions/_tool $s/plugin.zsh $s/theme.zsh-theme"
+          [ "$status" = 0 ] || { echo "With -S error, the hook ended $status, not 0"; ok=false; }
+          [ "$(checked)" = "$want" ] || { echo "The hook checked '$(checked)', not '$want'"; ok=false; }
+          # With the hook's own args, the fault fails, and zsherlock reports it.
+          hook null test/action/fault.zsh "$s/script.sh"
+          [ "$status" = 1 ] || { echo "With a fault, the hook ended $status, not 1"; ok=false; }
+          grep -q SC2164 "$RUNNER_TEMP/hook.txt" || { echo "zsherlock did not report the fault"; ok=false; }
+          # With a shell named, every file given is checked.
+          hook '["--shell=zsh", "--format=checkstyle", "--"]' "$s/notes.txt"
+          [ "$(checked)" = "$s/notes.txt" ] || { echo "With --shell=zsh, the hook checked '$(checked)'"; ok=false; }
+          $ok
+
+      - name: Check what the steps did
+        shell: bash
+        env:
+          CLEAN: ${{ steps.clean.outputs.files-checked }}
+          FAULT: ${{ steps.fault.outcome }}
+          FAULT_FILES: ${{ steps.fault.outputs.files-checked }}
+          SEARCH: ${{ steps.search.outputs.files-checked }}
+        run: |
+          set -u
+          ok=true
+          [ "$CLEAN" = 1 ] || { echo "The clean step checked '$CLEAN' files, not 1"; ok=false; }
+          [ "$FAULT" = failure ] || { echo "The step with a fault ended '$FAULT', not failure"; ok=false; }
+          [ "$FAULT_FILES" = 2 ] || { echo "The step with a fault checked '$FAULT_FILES' files, not 2"; ok=false; }
+          # plugin.zsh, theme.zsh-theme, .zshrc, bin/tool and functions/_tool, but not script.sh or notes.txt
+          [ "$SEARCH" = 5 ] || { echo "The search found '$SEARCH' files, not 5"; ok=false; }
+          $ok

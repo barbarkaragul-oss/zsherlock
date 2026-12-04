@@ -1,0 +1,3 @@
+#compdef tool
+# A completion function: found by its first line.
+_arguments '1:name:(alpha beta)'

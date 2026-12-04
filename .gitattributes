@@ -1,2 +1,6 @@
 # Git for Windows checks text files out with \r\n, which Git Bash can't run
 test/programtest text eol=lf
+# The same holds for the action's scripts and for the hook that pre-commit clones, and in the
+# files that the action's tries check, zsherlock would report each \r (SC1017)
+action/** text eol=lf
+test/action/** text eol=lf
