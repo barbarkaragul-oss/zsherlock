@@ -44,6 +44,7 @@ import Data.Semigroup
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map as Map
 import qualified Data.Set as Set
+import System.FilePath (takeFileName)
 
 import Test.QuickCheck.All (forAllProperties)
 import Test.QuickCheck.Test (maxSuccess, quickCheckWithResult, stdArgs)
@@ -110,9 +111,13 @@ data Parameters = Parameters {
     -- so that the result of an expansion can be a pattern.
     hasZshGlobSubst :: Bool,
     -- Whether zsh's EXTENDED_GLOB syntax, like (#q) glob qualifiers, works:
-    -- the script sets the option, or it has no #! line and so is a sourced
-    -- file or completion function, which usually gets it from the caller.
+    -- the script sets the option, or it has no #! line or is an autoloaded
+    -- function file, and so is a sourced file or a function, which usually
+    -- gets it from the caller.
     hasZshExtendedGlob :: Bool,
+    -- Whether this is a zsh autoloaded function file that ends by calling
+    -- the function of its name, which makes it a function even with a #! line
+    zshAutoloadFile :: Bool,
     -- Whether this is zsh with MULTIOS on, so that `cmd > file | cmd2`
     -- writes to both.
     hasZshMultios :: Bool,
@@ -315,7 +320,8 @@ makeParameters spec = params
         hasZshGlobSubst =
             shellType params == Zsh && containsZshOption ["globsubst"] ["sh", "ksh", "csh"] root,
         hasZshExtendedGlob =
-            shellType params == Zsh && (not (hasShebang root) || zshSets "extendedglob"),
+            shellType params == Zsh && (not (hasShebang root) || zshAutoloadFile params || zshSets "extendedglob"),
+        zshAutoloadFile = shellType params == Zsh && isZshAutoloadFile (asFilename spec) root,
         hasZshMultios =
             shellType params == Zsh && not (containsZshMultiosOff root),
         setsZshGlobAssign = shellType params == Zsh && zshSets "globassign",
@@ -860,6 +866,48 @@ hasShebang root =
     case root of
         T_Annotation _ _ (T_Script _ (T_Literal _ shebang) _) -> not (null shebang)
         T_Script _ (T_Literal _ shebang) _ -> not (null shebang)
+        _ -> False
+
+-- zsh: an autoloaded function file can start with a #! line for editors and
+-- still run as a function, with the options of the shell that calls it. Such
+-- a file defines the function of its own name and ends by calling it with its
+-- arguments, `name() { ... }; name "$@"`, so that it works whether zsh runs
+-- the file as the function's body or as code that defines the function. A
+-- script that ends with `main "$@"` isn't one.
+prop_isZshAutoloadFile1 = isZshAutoloadFile "sections/sz::python" $
+    autoloadTestRoot "#!/usr/bin/env zsh\nfunction sz::python {\n  true\n}\nsz::python \"$@\""
+prop_isZshAutoloadFile2 = isZshAutoloadFile "+vi-hg" $
+    autoloadTestRoot "#!/bin/zsh\n+vi-hg() { ret=1; }\n\n# call it\n+vi-hg \"${@}\"\n"
+prop_isZshAutoloadFile3 = not $ any (uncurry isZshAutoloadFile) [
+    ("tool", autoloadTestRoot "#!/bin/zsh\nmain() { true; }\nmain \"$@\""),
+    ("tool", autoloadTestRoot "#!/bin/zsh\ntool \"$@\""),
+    ("tool", autoloadTestRoot "#!/bin/zsh\ntool() { true; }\ntool \"$@\"\nexit 0"),
+    ("tool", autoloadTestRoot "#!/bin/zsh\ntool() { true; }\ntool"),
+    ("tool", autoloadTestRoot "#!/bin/zsh\nf() { tool() { true; }; }\ntool \"$@\"")
+    ]
+autoloadTestRoot = fromJust . prRoot . pScript
+isZshAutoloadFile filename root = fromMaybe False $ do
+    T_Script _ _ statements <- return $ unannotated root
+    lastStatement : _ <- return $ reverse statements
+    T_SimpleCommand _ [] [command, argument] <- return $ unwrapped lastStatement
+    let name = takeFileName filename
+    guard $ getLiteralString command == Just name && passesArguments argument
+    return $ any (definesFunction name . unwrapped) statements
+  where
+    unannotated t = case t of
+        T_Annotation _ _ x -> unannotated x
+        _ -> t
+    unwrapped t = case t of
+        T_Annotation _ _ x -> unwrapped x
+        T_Pipeline _ [] [x] -> unwrapped x
+        T_Redirecting _ [] x -> unwrapped x
+        _ -> t
+    passesArguments word = case word of
+        T_NormalWord _ [T_DoubleQuoted _ [T_DollarBraced _ _ l]] -> getLiteralString l == Just "@"
+        T_NormalWord _ [T_DollarBraced _ _ l] -> getLiteralString l == Just "@"
+        _ -> False
+    definesFunction name t = case t of
+        T_Function _ _ _ function _ -> function == name
         _ -> False
 
 -- zsh: does the script turn on an option that makes unquoted expansions act

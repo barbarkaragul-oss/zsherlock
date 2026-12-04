@@ -73,6 +73,7 @@ checkScript sys spec = do
         let analysisSpec root =
                 as {
                     asScript = root,
+                    asFilename = csFilename spec,
                     asShellType = csShellTypeOverride spec,
                     asFallbackShell = shellFromFilename (csFilename spec) `mplus` shellFromFirstLine (csScript spec),
                     asCheckSourced = csCheckSourced spec,
@@ -486,6 +487,38 @@ prop_zshShebangIsAccepted = null result
     result = checkWithSpec [] emptyCheckSpec {
         csFilename = "file",
         csScript = "#!/usr/bin/env zsh\n(( 3.14 ))"
+    }
+
+-- zsh: an autoloaded function file can have a #! line for editors. One that
+-- ends with `name "$@"`, where name is the file's name and a function that it
+-- defines, runs as a function with its caller's options, which can turn on
+-- EXTENDED_GLOB for (#q), and the globals it sets are for that shell.
+prop_zshAutoloadFileKeepsGlobQualifiers = null result
+  where
+    result = checkWithSpec [] emptyCheckSpec {
+        csFilename = "sections/sz::python",
+        csScript = "#!/usr/bin/env zsh\nfunction sz::python {\n  [[ -n *.py(#qN^/) ]] && print python\n}\nsz::python \"$@\""
+    }
+
+prop_zshScriptMainChecksGlobQualifiers = result == [2144, 2157]
+  where
+    result = checkWithSpec [] emptyCheckSpec {
+        csFilename = "sections/python",
+        csScript = "#!/usr/bin/env zsh\nfunction main {\n  [[ -n *.py(#qN^/) ]] && print python\n}\nmain \"$@\""
+    }
+
+prop_zshAutoloadFileSharesGlobals = null result
+  where
+    result = checkWithSpec [] emptyCheckSpec {
+        csFilename = "lib/prompt_demo_preexec",
+        csScript = "#!/usr/bin/env zsh\nfunction prompt_demo_preexec {\n  run-demo-hook preexec\n}\ntypeset -ag demo_preexec_functions\nprompt_demo_preexec \"$@\""
+    }
+
+prop_zshScriptKeepsUnusedGlobals = result == [2034]
+  where
+    result = checkWithSpec [] emptyCheckSpec {
+        csFilename = "lib/demo",
+        csScript = "#!/usr/bin/env zsh\nfunction prompt_demo_preexec {\n  run-demo-hook preexec\n}\ntypeset -ag demo_preexec_functions\nprompt_demo_preexec \"$@\""
     }
 
 prop_zshLikeShebangIsRejected = check "#!/usr/bin/zshell\necho $1" == [1071]
