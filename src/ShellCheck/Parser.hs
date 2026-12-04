@@ -725,6 +725,11 @@ readConditionContents single =
         return term
 
     readCondNot = do
+        notFollowedBy2 $ do
+            readEscaped $ string "!"
+            spacingOrLf
+            choice $ map (try . string) binaryTestOps
+
         start <- startSpan
         if single then void (try (readRegularOrEscaped (string "!"))) else void (char '!')
         id <- endSpan start
@@ -1099,6 +1104,13 @@ prop_readZshCondEscapedBracket3 = not $ isOk readScript "#!/bin/zsh\n[[ $x == y]
 prop_readZshCondEscapedBracket4 = not $ isOk readScript "#!/bin/zsh\n[[ $x == \\\\] ]]"
 prop_readZshCondEscapedBracket5 = not $ isOk readScript "#!/bin/bash\n[[ $x == \\] ]]"
 prop_readCondition30 = isOk readCondition "[ \\! \\( -e foo -a -e bar \\) ]"
+prop_readCondition31 = isOk readCondition "[ '!' = $x ]"
+prop_readCondition32 = isOk readCondition "[ \"!\" = $x ]"
+prop_readCondition33 = isOk readCondition "[ \\! = $x ]"
+prop_readCondition34 = isWarning readCondition "[ !x = $x ]"
+prop_readCondition35 = isWarning readCondition "[ \\!x = $x ]"
+prop_readCondition36 = isWarning readCondition "[ '!'x = $x ]"
+prop_readCondition37 = isOk readCondition "[ '!' x = $x ]"
 
 readCondition = called "test expression" $ do
     opos <- getPosition

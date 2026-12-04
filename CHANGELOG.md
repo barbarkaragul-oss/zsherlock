@@ -305,6 +305,16 @@ the "Git" section below) and on adios-404's zsh branch.
 
 ## Git
 ### Added
+
+### Changed
+
+### Fixed
+
+### Added
+
+
+## v0.12.0 - 2026-12-02
+### Added
 - Add `--files-from` option to read input files from a file
 - Add `--extended-analysis=local` directive/flag to run dataflow analysis
   on the current script only, without considering any `source`d includes.
