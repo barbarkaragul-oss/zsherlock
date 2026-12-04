@@ -2945,6 +2945,24 @@ prop_checkInexplicablyUnquotedZshQualifierBetween = verify checkInexplicablyUnqu
     "#!/bin/zsh\nf() { local items=scalar; command ls dir(e:'items=(a b)':); print \"[\"$items\"]\"; }"
 prop_checkInexplicablyUnquotedZshPipeline = verify checkInexplicablyUnquoted
     "#!/bin/zsh\nf() { local items=scalar; print \"[\"$items\"]\" | fill; }"
+prop_checkInexplicablyUnquotedZshEarlierWord = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nf() { local list=(f*(e:'typeset -a items; set -A items a b':)) items; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshRedirectedDeclaration = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nf() { local items < f*(e:'typeset -a items; set -A items a b':); print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshDirectoryName = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nf() { local items=scalar other; other=a:~[dyn]; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshFreshBracket = verifyNot checkInexplicablyUnquoted
+    "#!/bin/zsh\nf() { local items=scalar; [ -n \"$1\" ] && return; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshBracketFunction = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nfunction [ { fill; }\nf() { local items=scalar; [ -n \"$1\" ] && return; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshBracketAlias = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nalias [='fill;'\nf() { local items=scalar; [ -n \"$1\" ] && return; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshAliasedLocal = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nalias local='typeset -a'\nf() { local items; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshAliasedTest = verify checkInexplicablyUnquoted
+    "#!/bin/zsh\nalias '[['='fill; [['\nf() { local items=scalar; [[ -n $1 ]] && return; print \"[\"$items\"]\"; }"
+prop_checkInexplicablyUnquotedZshOtherAlias = verifyNot checkInexplicablyUnquoted
+    "#!/bin/zsh\nalias ll='ls -l'\nf() { local items=scalar; print \"[\"$items\"]\"; }"
 prop_checkInexplicablyUnquotedZsh8 = verify checkInexplicablyUnquoted "#!/bin/zsh\nf() { local info=(a b); print \"[\"$info\"]\"; }"
 prop_checkInexplicablyUnquotedZsh9 = verify checkInexplicablyUnquoted "#!/bin/zsh\nsetopt shwordsplit\ninfo=$(cmd); print \"[\"$info\"]\""
 prop_checkInexplicablyUnquotedZsh10 = verify checkInexplicablyUnquoted "#!/bin/zsh\nf() { setopt localoptions shwordsplit; info=$(cmd); print \"[\"$info\"]\"; }"
@@ -3032,19 +3050,24 @@ checkInexplicablyUnquoted _ _ = return ()
 -- * A flagless local, typeset or declare in the same list of statements
 --   declares it, as name=value or, in a function, as name. Nothing before it
 --   in the scope declares the name too, or runs code that could (eval,
---   source), so the declaration makes a new scalar there. With a value, it
---   fails if the name is an array.
+--   source), and neither do the other words and the redirections of the
+--   declaration, which zsh expands before it declares anything. So the
+--   declaration makes a new scalar there. With a value, it fails if the
+--   name is an array.
 -- * From there to the expansion, all that runs in this shell are assignments
 --   of scalars to variables that were declared the same way, more of such
---   declarations, [[ ]] on strings and files, return, `command` with an
---   external program, and the command that the expansion is an argument of.
+--   declarations, [[ ]] and [ ] on strings and files, return, `command` with
+--   an external program, and the command that the expansion is an argument
+--   of. return, command and [ only count while the file has no function or
+--   alias of that name.
 --   Their words may have plain $name expansions, but no flags, subscripts,
 --   modifiers, arithmetic or globs, and there's no loop, which could run
 --   that command a second time. What a subshell or a substitution runs can't
 --   reach the local.
 -- * Neither the name nor the variables assigned on the way are parameters of
 --   zsh's own, which keep their type when they're made local, or are named
---   in a declaration with flags anywhere in the file. The file sets no trap.
+--   in a declaration with flags anywhere in the file. The file sets no trap
+--   and has no alias for local, typeset, declare or [[.
 zshFreshLocalScalar :: Parameters -> Token -> String -> Bool
 zshFreshLocalScalar params token name = fromMaybe False $ do
     let (inside, outside) = break isScope . NE.toList $ getPath (parentMap params) token
@@ -3066,6 +3089,14 @@ zshFreshLocalScalar params token name = fromMaybe False $ do
         declared = S.fromList . filter ordinary . maybe [] (mapMaybe declaredName) . declaredBy
         own = listToMaybe [id | T_SimpleCommand id _ _ <- inside]
         allowed fresh = not . any (unsafe own fresh) . concatMap zshCurrentShellTokens
+        -- zsh expands every word of the declaration, and its redirections,
+        -- before it declares anything. Code that runs there can make the
+        -- name a local of another type first, and a declaration without a
+        -- value keeps that. The name's own value can't do so unnoticed: a
+        -- value doesn't go into a local that isn't a scalar.
+        ownWords = S.fromList . map getId $ concatMap zshOwnTokens (filter (declares name) args)
+        declarer = getId <$> zshDirectSimpleCommand declaration
+        aroundName = [t | t <- zshCurrentShellTokens declaration, not (S.member (getId t) ownWords)]
         -- A declaration counts for itself and for the statements after it
         follow fresh list = case list of
             [] -> True
@@ -3076,7 +3107,8 @@ zshFreshLocalScalar params token name = fromMaybe False $ do
         && ordinary name && not (S.member name (zshArrayAssignments params))
         && not (zshRunsInSubshell inside)
         && not (any setsTrap (Map.elems (idMap params)) || any runsCodeHere above)
-        && allowed (declared declaration) (drop 1 $ dropWhile (not . declares name) args)
+        && S.null (S.intersection (definedNames params) (S.fromList ("[[" : declarations)))
+        && not (any (unsafe declarer (declared declaration)) aroundName)
         && follow (declared declaration) (reverse later ++ [use])
   where
     isScope x = case x of
@@ -3151,8 +3183,11 @@ zshFreshLocalScalar params token name = fromMaybe False $ do
         -- -v evaluate their operands.
         TC_Binary _ _ op _ _ -> op `notElem` ["=", "==", "!=", "=~", "<", ">", "-nt", "-ot", "-ef"]
         TC_Unary _ _ op _ -> op `notElem` "!" : map (\c -> ['-', c]) "nzabcdefghkoprsuwxLOGSN"
-        -- ~[name] calls the zsh_directory_name functions
-        T_NormalWord _ (T_Literal _ ('~':'[':_) : _) -> True
+        -- [ is a builtin, which a function or an alias of that name replaces
+        T_Condition _ SingleBracket _ _ -> S.member "[" (definedNames params)
+        -- ~[name] calls the zsh_directory_name functions, at the start of a
+        -- word and after a colon in a value
+        T_Literal _ s -> "~[" `isInfixOf` s
         _ -> isLoop x
     plain s = isVariableName s || not (null s) && all isDigit s || s `elem` ["?", "#", "@", "*", "$", "!", "-"]
     safeCommand commandWords = case commandWords of
