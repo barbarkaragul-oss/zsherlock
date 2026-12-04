@@ -720,6 +720,13 @@ getCommandSequences t =
         T_Backticked _ cmds -> [cmds]
         _ -> []
 
+-- Scoped statement pairs let a check use an immediate sibling without
+-- scanning a large statement list for each invocation.
+adjacentStatements :: Token -> [(Token, Token)]
+adjacentStatements root = execWriter $ doAnalysis (tell . pairs) root
+  where
+    pairs = concatMap (\statements -> zip statements (drop 1 statements)) . getCommandSequences
+
 -- Get a list of names of associative arrays
 getAssociativeArrays t =
     nub . execWriter $ doAnalysis f t
@@ -741,23 +748,31 @@ getAssociativeArrays t =
             T_Assignment _ _ name _ _ -> return name
             _ -> Nothing
 
--- zsh: names that zstat -H and zparseopts -A fill as associative arrays
-getZshAssociativeTargets t =
-    nub . execWriter $ doAnalysis f t
-  where
-    f :: Token -> Writer [String] ()
-    f t@T_SimpleCommand {} = sequence_ $ do
-        name <- getCommandName t
-        flag <- lookup name [("zstat", 'H'), ("stat", 'H'), ("zparseopts", 'A')]
-        args <- drop 1 <$> getCommandArgv t
-        return . tell $ do
-            option : next : _ <- tails args
-            Just s <- [getLiteralString option]
-            guard $ "-" `isPrefixOf` s && not ("--" `isPrefixOf` s) && last s == flag
-            Just target <- [getLiteralString next]
-            guard $ isVariableName target
-            return target
-    f _ = return ()
+-- Recognize an output operand of a zsh builtin, before its positional arguments.
+-- A bare 'stat' may instead be the system utility.
+getZshAssociativeTarget :: (String -> Bool) -> Token -> Maybe String
+getZshAssociativeTarget shadowed (T_SimpleCommand _ [] words) = do
+    (explicit, command, args) <- case words of
+        wrapper : cmd : rest | getLiteralString wrapper == Just "builtin"
+            , not (shadowed "builtin") -> return (True, cmd, rest)
+        cmd : rest -> return (False, cmd, rest)
+        _ -> Nothing
+    name <- getLiteralString command
+    guard $ explicit || not (shadowed name)
+    (outputFlag, optionSpec) <- case name of
+        "zstat" -> return ("H", "gnNolLtTrsf:H:A:F:")
+        "stat" | explicit -> return ("H", "gnNolLtTrsf:H:A:F:")
+        "zparseopts" -> return ("A", "DEFKMa:A:")
+        _ -> Nothing
+    flags <- getBsdOpts optionSpec args
+    [(option, operand)] <- return [pair | (flag, pair) <- flags, flag == outputFlag]
+    guard $ name == "zparseopts" || all ((/= "A") . fst) flags
+    guard $ any ((== "") . fst) flags || name /= "zparseopts" && any ((== "f") . fst) flags
+    guard $ getId option /= getId operand
+    target <- getLiteralString operand
+    guard $ isVariableName target
+    return target
+getZshAssociativeTarget _ _ = Nothing
 
 -- A Pseudoglob is a wildcard pattern used for checking if a match can succeed.
 -- For example, [[ $(cmd).jpg == [a-z] ]] will give the patterns *.jpg and ?, which

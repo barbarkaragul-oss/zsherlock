@@ -130,6 +130,10 @@ data Parameters = Parameters {
     zshLegacyPositiveOptions :: Set.Set String,
     -- A linear (bad) analysis of data flow
     variableFlow       :: [StackData],
+    -- Evidence used by zsh's echo-splitting and printf-format exceptions.
+    zshArrayAssignments :: Set.Set String,
+    zshCompatibilityScopes :: Set.Set Id,
+    zshPriorStatements :: Map.Map Id Token,
     -- The names that this script sets or declares as a whole, rather than
     -- only element by element as in arr[key]=value
     wholeAssignments   :: Set.Set String,
@@ -323,6 +327,10 @@ makeParameters spec = params
         idMap = getTokenMap root,
         parentMap = getParentTree root,
         variableFlow = getVariableFlow params root,
+        zshArrayAssignments = Set.fromList
+            [name | Assignment (_, _, name, DataArray _) <- variableFlow params],
+        zshCompatibilityScopes = zshLocalCompatibilityScopes params root,
+        zshPriorStatements = Map.fromList [(getId after, before) | (before, after) <- adjacentStatements root],
         wholeAssignments =
             let isElement t = case t of
                     T_Assignment _ _ _ (_:_) _ -> True
@@ -870,6 +878,52 @@ containsZshShCompatibility root = any turnsOn $ zshOptionChanges root
             ZshSetOption o -> o `elem` ["shwordsplit", "globsubst", "ksharrays"]
             ZshEmulate e -> e `elem` ["sh", "ksh", "csh"]
             _ -> False
+
+-- The script-wide heuristic deliberately ignores local changes. For a new
+-- suppression, also retain warnings in a scope that can turn splitting on.
+zshLocalCompatibilityScopes params root =
+    Set.fromList . execWriter $ doAnalysis collect root
+  where
+    commandBuiltins = zshMayRunCommandBuiltin root
+    collect t = when (any changesExpansion $ zshCommandOptionChangesIn commandBuiltins t) $
+        tell $ map getId . take 1 . filter scoped $ getPathList t
+    getPathList = NE.toList . getPath (parentMap params)
+    changesExpansion change = case change of
+        ZshSetOption option -> option `elem` ["shwordsplit", "globsubst", "ksharrays"]
+        ZshEmulate mode -> mode `elem` ["sh", "ksh", "csh"]
+        _ -> False
+    scoped t = case t of
+        T_Function {} -> True
+        T_AnonymousFunction {} -> True
+        T_Subshell {} -> True
+        T_DollarExpansion {} -> True
+        T_DollarBraceCommandExpansion {} -> True
+        T_Backticked {} -> True
+        T_ProcSub {} -> True
+        T_Backgrounded {} -> True
+        _ -> False
+
+zshMayChangeExpansionAt params =
+    any (`Set.member` zshCompatibilityScopes params) . fmap getId . getPath (parentMap params)
+
+-- Straight-line literal assignments immediately before this statement. Stop
+-- at an intervening command, since it could mutate even a local in zsh.
+zshPriorLiteralValues params token =
+    case find isPipeline . NE.toList $ getPath (parentMap params) token of
+        Just statement -> Map.fromListWith (\_ nearer -> nearer) (values statement)
+        Nothing -> Map.empty
+  where
+    isPipeline T_Pipeline {} = True
+    isPipeline _ = False
+    values statement = fromMaybe [] $ do
+        earlier <- Map.lookup (getId statement) (zshPriorStatements params)
+        T_Pipeline _ [] [T_Redirecting _ [] (T_SimpleCommand _ bindings [])] <- return earlier
+        guard $ not (null bindings)
+        constants <- mapM binding bindings
+        return $ reverse constants ++ values earlier
+    binding t = case t of
+        T_Assignment _ Assign name [] value -> (,) name <$> getLiteralString value
+        _ -> Nothing
 
 -- Whether one of these options is turned on, or one of these shells emulated,
 -- for the rest of the script
