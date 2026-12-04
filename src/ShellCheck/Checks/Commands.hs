@@ -947,6 +947,16 @@ prop_checkPrintfVarZshDecodedEscape = verify checkPrintfVar
     "#!/bin/zsh\nRED=$'\\e[31m'\nprintf \"$RED\""
 prop_checkPrintfVarZshEscapeOption = verify checkPrintfVar
     "#!/bin/zsh\nRED='-v\\e[31m'\nprintf \"$RED\""
+prop_checkPrintfVarZshEscapeTopLevel = verifyNot checkPrintfVar
+    "#!/bin/zsh\nRED=\"\\e[31m\"\nNORMAL=\"\\e[0m\"\nwarn() { print -n '>'; printf \"Run ${RED}mkvenv${NORMAL}\\n\"; }"
+prop_checkPrintfVarZshEscapeTopLevelCursor = verifyNot checkPrintfVar
+    "#!/bin/zsh\nmain_cursor=\"\\e[5 q\"\nzle-line-init() { printf $main_cursor; }"
+prop_checkPrintfVarZshEscapeTopLevelLater = verify checkPrintfVar
+    "#!/bin/zsh\nwarn() { printf \"${RED}\"; }\nRED=\"\\e[31m\""
+prop_checkPrintfVarZshEscapeTopLevelChanged = verify checkPrintfVar
+    "#!/bin/zsh\nRED=\"\\e[31m\"\nf() { RED=$1; }\nwarn() { printf \"${RED}\"; }"
+prop_checkPrintfVarZshEscapeTopLevelDeclared = verify checkPrintfVar
+    "#!/bin/zsh\nRED=\"\\e[31m\"\nwarn() { local RED; printf \"${RED}\"; }"
 prop_checkPrintfVarZshText = verify checkPrintfVar "#!/bin/zsh\nname=\"world\"\nprintf \"Hello ${name}\\n\""
 prop_checkPrintfVarZshPercent = verify checkPrintfVar "#!/bin/zsh\nRED=\"\\e[31m%\"\nprintf \"${RED}\""
 prop_checkPrintfVarZshReassigned = verify checkPrintfVar "#!/bin/zsh\nRED=\"\\e[31m\"\nRED=$1\nprintf \"${RED}\""
@@ -1014,11 +1024,31 @@ checkPrintfVar = CommandCheck (Exactly "printf") (f . arguments) where
         escapePart (T_DollarBraced _ _ body) = fromMaybe False $ do
             let name = concat $ oversimplify body
             guard $ isVariableName name
-            code <- M.lookup name previous
+            code <- M.lookup name previous `mplus` setAtTopLevel name
+            return $ isEscapeCode code
+        escapePart _ = False
+        isEscapeCode code = fromMaybe False $ do
             rest <- stripPrefix "\\e[" code `mplus` stripPrefix "\\E[" code `mplus` stripPrefix "\\033[" code
             return $ dropWhile (`elem` "0123456789; ") rest `elem` ["m", "q"]
-        escapePart _ = False
         previous = zshPriorLiteralValues params format
+        -- A colour that the file only sets at its top level, before this
+        -- printf, like AUTOSWITCH_RED="\e[31m" above the functions that print it.
+        -- Any other assignment of the name, in a function or a branch, or a
+        -- declaration, leaves it unknown.
+        setAtTopLevel name = do
+            values <- mapM topLevelValue [(t, d) | Assignment (_, t, n, d) <- variableFlow params, n == name]
+            first : _ <- return values
+            guard $ all isEscapeCode values
+            return first
+        topLevelValue (t, dataType) = do
+            DataString (SourceFrom [value]) <- return dataType
+            guard $ getId t < getId format && atTopLevel t
+            getLiteralString value
+        atTopLevel t = case dropWhile (not . isStatement) . NE.toList $ getPath (parentMap params) t of
+            _ : T_Script {} : _ -> True
+            _ -> False
+        isStatement T_Pipeline {} = True
+        isStatement _ = False
 
 
 prop_checkGetPrintfFormats1 = getPrintfFormats "%s" == "s"
