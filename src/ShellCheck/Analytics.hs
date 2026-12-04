@@ -1663,6 +1663,14 @@ prop_checkSingleQuotedVariablesZshPatternFragment = verifyNot checkSingleQuotedV
     "#!/bin/zsh\n[[ $shell == '$0'* || $prompt != *'$(vcs)'* ]]"
 prop_checkSingleQuotedVariablesZshBrctl = verify checkSingleQuotedVariables
     "#!/bin/zsh\nlocal subcmd=foo\n_message 'unknown subcommand: $subcmd'"
+prop_checkSingleQuotedVariablesZshMessageUnset = verify checkSingleQuotedVariables
+    "#!/bin/zsh\n_message 'unknown subcommand: $subcmd'"
+prop_checkSingleQuotedVariablesZshMessageEnvironment = verifyNot checkSingleQuotedVariables
+    "#!/bin/zsh\n_message 'uses $REVIEW_BASE env var or origin default branch'"
+prop_checkSingleQuotedVariablesZshMessageCompletion = verify checkSingleQuotedVariables
+    "#!/bin/zsh\n_message 'no match for $PREFIX'"
+prop_checkSingleQuotedVariablesZshMessageImportedValue = verify checkSingleQuotedVariables
+    "#!/bin/zsh\n_message 'cannot access $WORKTREE'"
 prop_checkSingleQuotedVariablesZshWidget = verify checkSingleQuotedVariables
     "#!/bin/zsh\nlocal value=bad\nzle -M 'bad value: $value'"
 prop_checkSingleQuotedVariablesZshMarkdown = verifyNot checkSingleQuotedVariables
@@ -1750,9 +1758,14 @@ checkSingleQuotedVariables params t@(T_SingleQuoted id s)
             "zle" -> case args of
                 flag:message:_ -> getLiteralString flag == Just "-M" && soleQuote message && displayText
                 _ -> False
-            "_message" -> displayText || not (null names)
+            "_message" -> displayText || any (not . namesEnvironmentVariable) names
             name -> name `elem` ["echo", "print", "printf"] && displayText)
 
+    -- Require wording that actually names an environment variable.
+    namesEnvironmentVariable name = not (knownName name)
+        && any isUpper name && not (any isLower name)
+        && name `notElem` zshCompletionVariables
+        && any (`isInfixOf` plain) ["$" ++ name ++ " env var", "environment variable $" ++ name]
     names = filter (not . literalNameMention) $ zshDeferredParameterNames plain
     displayText = not formatSyntax && (plain `matches` plainReference || any knownName names
         || plain `matches` mkRegex "`(date|pwd|whoami|hostname|uname|id|basename|dirname)( [^`]*)?`|\\$\\([^)]+\\)|\\$[0-9]|\\$\\{\\([^)]+\\)[a-zA-Z_]")
@@ -2617,7 +2630,32 @@ prop_checkUuoeVar6 = verifyNot checkUuoeVar "foo \"$(echo files: *.png)\""
 prop_checkUuoeVar7 = verifyNot checkUuoeVar "foo $(echo $(bar))" -- covered by 2005
 prop_checkUuoeVar8 = verifyNot checkUuoeVar "#!/bin/sh\nz=$(echo)"
 prop_checkUuoeVar9 = verify checkUuoeVar "foo $(echo $(<file))"
-checkUuoeVar _ p =
+prop_checkUuoeVarZshSplitLoop = verifyNot checkUuoeVar "#!/bin/zsh\nfor p in $(echo $inst); do brew install $p; done"
+prop_checkUuoeVarZshSplitArray = verifyNot checkUuoeVar "#!/bin/zsh\nlocal IFS=/\nlocal old=( $(echo \"$OLDPWD\") )"
+prop_checkUuoeVarZshSplitArgument = verifyNot checkUuoeVar "#!/bin/zsh\nbrew install $(echo $selected)"
+prop_checkUuoeVarZshScalar = verify checkUuoeVar "#!/bin/zsh\nx=$(echo $y)"
+prop_checkUuoeVarZshQuoted = verify checkUuoeVar "#!/bin/zsh\nfoo \"$(echo $y)\""
+prop_checkUuoeVarZshLiteral = verify checkUuoeVar "#!/bin/zsh\nfor p in $(echo a b); do :; done"
+prop_checkUuoeVarZshShWordSplit = verify checkUuoeVar "#!/bin/zsh\nsetopt shwordsplit\nfor p in $(echo $inst); do :; done"
+prop_checkUuoeVarBashSplit = verify checkUuoeVar "#!/bin/bash\nfor p in $(echo $inst); do :; done"
+prop_checkUuoeVarZshPositional = verifyNot checkUuoeVar "#!/bin/zsh\nfor p in $(echo $1); do :; done"
+prop_checkUuoeVarZshArray = verify checkUuoeVar "#!/bin/zsh\nlist=(a b)\nfor p in $(echo $list); do :; done"
+prop_checkUuoeVarZshDeclaredArray = verify checkUuoeVar "#!/bin/zsh\nlocal list\nlist=(a b)\nfor p in $(echo $list); do :; done"
+prop_checkUuoeVarZshArrayGotString = verify checkUuoeVar "#!/bin/zsh\nlocal -a list\nlist=$(cmd)\nfor p in $(echo $list); do :; done"
+prop_checkUuoeVarZshSpecialArray = verify checkUuoeVar "#!/bin/zsh\nfor d in $(echo $path); do :; done"
+prop_checkUuoeVarZshForcedSplit = verify checkUuoeVar "#!/bin/zsh\nfor p in $(echo ${=inst}); do :; done"
+prop_checkUuoeVarZshNested = verify checkUuoeVar "#!/bin/zsh\nfor p in $(echo $(cmd) x); do :; done"
+prop_checkUuoeVarZshLocalSplit = verify checkUuoeVar
+    "#!/bin/zsh\nf() { setopt localoptions shwordsplit; local s='one two'; print $(echo $s); }"
+prop_checkUuoeVarZshLocalEmulation = verify checkUuoeVar
+    "#!/bin/zsh\nf() { emulate -L sh; s='one two'; print $(echo $s); }"
+prop_checkUuoeVarZshDifferentTypes = verify checkUuoeVar
+    "#!/bin/zsh\nf() { local -a items=(one two); print $(echo $items); }\ng() { local items=three; print $items; }"
+prop_checkUuoeVarZshEmptyIfs = verify checkUuoeVar
+    "#!/bin/zsh\nIFS=''\ns='one two'\nprint $(echo $s)"
+prop_checkUuoeVarZshHereString = verify checkUuoeVar "#!/bin/zsh\ncat <<< $(echo $value)"
+prop_checkUuoeVarZshRedirection = verify checkUuoeVar "#!/bin/zsh\nprint > $(echo $file)"
+checkUuoeVar params p =
     case p of
         T_Backticked id [cmd] -> check id cmd
         T_DollarExpansion id [cmd] -> check id cmd
@@ -2637,10 +2675,42 @@ checkUuoeVar _ p =
     warnForEcho id = checkUnqualifiedCommand "echo" $ \_ vars ->
         case vars of
           (first:rest) ->
-            unless (isCovered first rest || "-" `isPrefixOf` onlyLiteralString first) $
+            unless (isCovered first rest || "-" `isPrefixOf` onlyLiteralString first || zshSplitsOutput vars) $
                 when (all couldBeOptimized vars) $ style id 2116
                     "Useless echo? Instead of 'cmd $(echo foo)', just use 'cmd foo'."
           _ -> return ()
+
+    -- zsh: an unquoted $(echo $x) is split on IFS, while $x is not split, so
+    -- the echo is what splits a string into words there, as in
+    -- for p in $(echo $selected) or parts=( $(echo "$PWD") ) with IFS=/
+    zshSplitsOutput [arg]
+        | isNativeZsh params, isSplitWord, not (zshMayChangeExpansionAt params p)
+        , [T_DollarBraced _ _ body] <- getWordParts arg =
+            let text = concat $ oversimplify body
+                name = getBracedReference text
+                scalar = text == name && not (name `elem` zshArrayVariables ||
+                            S.member name (zshArrayAssignments params))
+            in scalar && (isVariableName name || not (null name) && all isDigit name)
+                && not (unchangedLiteral name)
+    zshSplitsOutput _ = False
+
+    -- When the nearby value is literal and has no IFS character, leading
+    -- option, or escape for echo to interpret, the echo is still redundant.
+    unchangedLiteral name = fromMaybe False $ do
+        ifs <- Map.lookup "IFS" prior
+        value <- Map.lookup name prior
+        return $ not (null value) && not ("-" `isPrefixOf` value)
+            && all (`notElem` ('\\':'\n':'\r':ifs)) value
+    prior = zshPriorLiteralValues params p
+
+    isSplitWord = case NE.toList $ getPath (parentMap params) p of
+        _ : word@(T_NormalWord _ [part]) : parent : _ | getId p == getId part -> case parent of
+            T_SimpleCommand _ _ (_:args) -> any ((== getId word) . getId) args
+            T_Array {} -> True
+            T_ForIn {} -> True
+            T_SelectIn {} -> True
+            _ -> False
+        _ -> False
 
 
 prop_checkTestRedirects1 = verify checkTestRedirects "test 3 > 1"
@@ -2894,13 +2964,56 @@ prop_checkTildeInQuotesZshConditionalExpansion = verify checkTildeInQuotes
     "#!/bin/zsh\nrc='~/.config'; if ready; then rc=${~rc}; fi; cat \"$rc\""
 prop_checkTildeInQuotesZshMixedUse = verify checkTildeInQuotes
     "#!/bin/zsh\nrc='~/.config'; cat ${~rc}; cat \"$rc\""
+prop_checkTildeInQuotesZshMessage = verifyNot checkTildeInQuotes "#!/bin/zsh\necho '~/.zshrc.local is deprecated'"
+prop_checkTildeInQuotesZshPath = verify checkTildeInQuotes "#!/bin/zsh\necho '~/.zshrc.local'"
+prop_checkTildeInQuotesZshExpected = verifyNot checkTildeInQuotes
+    "#!/bin/zsh\nassert_eq \"~/foo\" \"$out\" 'print ~ form'"
+prop_checkTildeInQuotesZshCamelAssert = verifyNot checkTildeInQuotes
+    "#!/bin/zsh\nassertEquals \"~/foo\" \"$out\" 'display ~ for HOME'"
+prop_checkTildeInQuotesZshAssertPath = verify checkTildeInQuotes
+    "#!/bin/zsh\nassert_file_exists \"~/config\""
+prop_checkTildeInQuotesZshAssertExpectedPath = verify checkTildeInQuotes
+    "#!/bin/zsh\nassert_eq \"~/config\" \"$HOME/config\""
+prop_checkTildeInQuotesZshCapturedPath = verify checkTildeInQuotes
+    "#!/bin/zsh\nconfig=$(printf '%s' '~/my project')"
+prop_checkTildeInQuotesZshCapturedMessage = verify checkTildeInQuotes
+    "#!/bin/zsh\nconfig=$(print '~/project is deprecated')"
+prop_checkTildeInQuotesZshSpacedPath = verify checkTildeInQuotes
+    "#!/bin/zsh\necho '~/my project'"
+prop_checkTildeInQuotesZshOtherCommand = verify checkTildeInQuotes "#!/bin/zsh\ncp file \"~/foo bar\""
+prop_checkTildeInQuotesBashMessage = verify checkTildeInQuotes "#!/bin/bash\necho '~/.bashrc is deprecated'"
 checkTildeInQuotes params = check
   where
-    verify word id str@('~':'/':_) = unless (shellType params == Zsh && (isPrefixTest word str || isExpandedLater word)) $
+    verify word id str@('~':'/':_) = unless (shellType params == Zsh && (isPrefixTest word str || isExpandedLater word || isShownText word)) $
         warn id 2088 "Tilde does not expand in quotes. Use $HOME."
     verify _ _ _ = return ()
 
     path = NE.toList . getPath (parentMap params)
+    -- Look for explicit prose or an assertion about the displayed form.
+    -- Spaces alone also occur in paths, and print/printf can create data.
+    isShownText word = case path word of
+        _ : cmd@(T_SimpleCommand _ _ (_:args)) : ancestors
+            | Just c <- map toLower <$> getCommandName cmd ->
+                case args of
+                    expected : _ : message : _
+                        | c `elem` stringAssertions, getId word == getId expected ->
+                            maybe False (\s -> any (`isInfixOf` s) ["print ~", "display ~"])
+                                (getLiteralString message)
+                    _ : _
+                        | c `elem` ["echo", "print", "printf"], any ((== getId word) . getId) args ->
+                            not (any capturesOutput ancestors || any isFlag args)
+                            && maybe False (" is deprecated" `isInfixOf`) (getLiteralString word)
+                    _ -> False
+        _ -> False
+    stringAssertions = ["assert_eq", "assertequals", "assert_contains", "assert_not_contains"]
+    capturesOutput t = case t of
+        T_Redirecting _ (_:_) _ -> True
+        T_Pipeline _ _ (_:_:_) -> True
+        T_DollarExpansion {} -> True
+        T_DollarBraceCommandExpansion {} -> True
+        T_Backticked {} -> True
+        T_ProcSub {} -> True
+        _ -> False
     -- zsh: [[ $x == '~/'* ]] looks for a tilde
     isPrefixTest word str = str == "~/" && length (getWordParts word) > 1 && any isPattern (zip ancestors $ drop 1 ancestors)
       where ancestors = path word
@@ -3920,6 +4033,18 @@ prop_checkUnusedZshPrintfExplicit = verifyNotTree checkUnusedAssignments "#!/bin
 -- zsh: allexport set in a function that keeps its options local holds only there
 prop_checkUnusedZshLocalAllexport1 = verifyNotTree checkUnusedAssignments "#!/bin/zsh\nf() { setopt localoptions allexport; x=1; }"
 prop_checkUnusedZshLocalAllexport2 = verifyTree checkUnusedAssignments "#!/bin/zsh\nf() { setopt localoptions allexport; }\nx=1"
+prop_checkUnusedZshBodyUnused = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/usr/bin/env zsh\nemulate -L zsh\nbuiltin source \"$1\"\nlocal QED=$REPLY"
+prop_checkUnusedZshBuiltinSourceBeforeLocal = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nf() { builtin source \"$1\"; local PLUGIN_UNUSED=1; }; f x"
+prop_checkUnusedZshExternalSource = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nf() { local PLUGIN_UNUSED=1; command source \"$1\"; }; f x"
+prop_checkUnusedZshExternalHelper = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nf() { local ZSHZ_LOCK_TIMEOUT=30; command zshz_exec; }; f"
+prop_checkUnusedZshUnresolvedHelper = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nf() { local ZSHZ_LOCK_TIMEOUT=30; zshz_exec; }; f"
+prop_checkUnusedBashCalledHelper = verifyTree checkUnusedAssignments
+    "#!/bin/bash\nf() { local ZSHZ_LOCK_TIMEOUT=30; _zshz_precmd; }; f"
 checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
   where
     flow = variableFlow params
@@ -4005,9 +4130,11 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
         not isCompleteScript && (not (S.member name localNames) || S.member (scopeOf token) loadingScopes)
             && not (S.member (scopeOf token) completionScopes)
             && not (any (isSimilar name) usedNames)
-    -- A function that loads a file that isn't known shares its locals with it
-    loadingScopes = S.fromList [scopeOf x | x@(T_SimpleCommand _ _ (_:file:_)) <- tokens, loadsFile x,
-        any isFunction . NE.toList $ getPath (parentMap params) x, isNothing $ getLiteralString file]
+    -- Only keep the existing exception for a direct, dynamic source.
+    loadingScopes = S.fromList
+        [scopeOf x | x@(T_SimpleCommand _ _ (cmd:file:_)) <- tokens
+        , getLiteralString cmd `elem` [Just "source", Just "."]
+        , isInZshFunction params x, isNothing $ getLiteralString file]
     scopeOf x = getId <$> find isScope (NE.toList $ getPath (parentMap params) x)
     isScope x = case x of
         T_AnonymousFunction {} -> False
@@ -4463,13 +4590,6 @@ zshDeferredReads params root directReads =
                                 name <- zshCompletionArrayNames node])
         return $ execWriter $ doAnalysis (tell . readsFrom) script
 
--- Scoped statement pairs let these proofs use an immediate sibling without
--- scanning a large statement list once per invocation or reference.
-adjacentStatements :: Token -> [(Token, Token)]
-adjacentStatements root = execWriter $ doAnalysis (tell . pairs) root
-  where
-    pairs = concatMap (\statements -> zip statements (drop 1 statements)) . getCommandSequences
-
 zshCommandWords t = do
     argv <- getCommandArgv t
     return $ dropWhile ((`elem` zshPrecommandModifiers) . getLiteralStringDef "") argv
@@ -4632,6 +4752,25 @@ prop_checkUnassignedReferencesZsh2 = verifyNotTree checkUnassignedReferences "#!
 prop_checkUnassignedReferencesZsh3 = verifyTree checkUnassignedReferences "#!/bin/bash\necho $reset_color"
 prop_checkUnassignedReferencesZsh4 = verifyNotTree checkUnassignedReferences "#!/bin/zsh\nMAP[multi-flag:active]=1; MAP[-r/--reset]=0; (( MAP[first-mark] + MAP[a[b]] ))"
 prop_checkUnassignedReferencesZsh5 = verifyTree checkUnassignedReferences "#!/bin/zsh\nfoo=(1 2); (( foo[bar] ))"
+prop_checkUnassignedReferencesZshStatHash = verifyNotTree checkUnassignedReferences "#!/bin/zsh\nzmodload zsh/stat\nzstat -H st file\nprint $(( st[mode] & 077 ))"
+prop_checkUnassignedReferencesZshStatArray = verifyTree checkUnassignedReferences "#!/bin/zsh\nzmodload zsh/stat\nzstat -A st file\nprint $(( st[mode] & 077 ))"
+prop_checkUnassignedReferencesZshParsedOptions = verifyNotTree checkUnassignedReferences "#!/bin/zsh\nzparseopts -D -A opts v n:\nprint $(( opts[count] ))"
+prop_checkUnassignedReferencesZshHashDifferentScope = verifyCodesTree checkUnassignedReferences [2154]
+    "#!/bin/zsh\nf() { zstat -H st file; }; g() { local -a st=(4); print $(( st[modex] )); }; f; g"
+prop_checkUnassignedReferencesZshHashBeforeProducer = verifyCodesTree checkUnassignedReferences [2154]
+    "#!/bin/zsh\nst[1]=4\nprint $(( st[modex] )); zstat -H st file"
+prop_checkUnassignedReferencesZshHashPositional = verifyCodesTree checkUnassignedReferences [2154]
+    "#!/bin/zsh\nst[1]=4\nzstat -- -H st\nprint $(( st[modex] ))"
+prop_checkUnassignedReferencesZshHashFlagOperand = verifyCodesTree checkUnassignedReferences [2154]
+    "#!/bin/zsh\nst[1]=4\nzstat -F -H st file\nprint $(( st[modex] ))"
+prop_checkUnassignedReferencesZshHashExternalStat = verifyCodesTree checkUnassignedReferences [2154]
+    "#!/bin/zsh\nzstat -A st file\ncommand stat -H st\nprint $(( st[modex] ))"
+prop_checkUnassignedReferencesZshHashShadowed = verifyCodesTree checkUnassignedReferences [2154]
+    "#!/bin/zsh\nst[1]=4\nzstat() { :; }; zstat -H st file\nprint $(( st[modex] ))"
+prop_checkUnassignedReferencesBashStatHash = verifyCodesTree checkUnassignedReferences [2154]
+    "#!/bin/bash\nst[1]=4\nzstat -H st file\nprint $(( st[modex] ))"
+prop_checkUnassignedReferencesShStatHash = verifyCodesTree checkUnassignedReferences [2154]
+    "#!/bin/sh\nst=4\nzstat -H st file\nprint $(( st[modex] ))"
 prop_checkUnassignedReferencesZsh6 = verifyTree checkUnassignedReferences "#!/bin/zsh\nMAP[$bar]=1"
 prop_checkUnassignedReferencesZsh7 = verifyTree checkUnassignedReferences "#!/bin/zsh\n(( MAP[x] + bar ))"
 prop_checkUnassignedReferencesZsh8 = verifyNotTree checkUnassignedReferences "#!/bin/zsh\nalias urlencode=\"perl -e '\\$new=\\$ARGV[0]; print \\\"\\$new\\\";'\""
@@ -6766,6 +6905,17 @@ prop_checkFlagAsCommand4 = verifyNot checkFlagAsCommand "var=cmd --arg"  -- Hand
 prop_checkFlagAsCommand5 = verifyNot checkFlagAsCommand "#!/bin/zsh\n-ftb-fzf --height 10\nfoo | -fast-highlight-init"
 prop_checkFlagAsCommand6 = verify checkFlagAsCommand "#!/bin/zsh\n-e file"
 prop_checkFlagAsCommand7 = verify checkFlagAsCommand "#!/bin/bash\n-ftb-fzf"
+prop_checkFlagAsCommandZshDefined = verifyNot checkFlagAsCommand "#!/bin/zsh\n--plugin-git () { git \"$@\"; }\n--plugin-git pull"
+prop_checkFlagAsCommandZshUndefined = verify checkFlagAsCommand "#!/bin/zsh\nfoo () { git \"$@\"; }\n--plugin-git pull"
+prop_checkFlagAsCommandZshRemoved = verify checkFlagAsCommand
+    "#!/bin/zsh\n--plugin-git() { :; }; unfunction -- --plugin-git; --plugin-git pull"
+prop_checkFlagAsCommandBashDefined = verify checkFlagAsCommand "#!/bin/bash\n--plugin-git () { git \"$@\"; }\n--plugin-git pull"
+prop_checkFlagAsCommandZshComputed = verifyNot checkFlagAsCommand
+    "#!/bin/zsh\n-antigen-bundle-execute() { :; }; -antigen-$ext-execute && print ok"
+prop_checkFlagAsCommandZshComputedWithoutDefinition = verify checkFlagAsCommand
+    "#!/bin/zsh\nfoo\n-output-path-$name"
+prop_checkFlagAsCommandZshFlagValue = verify checkFlagAsCommand "#!/bin/zsh\n-o$opt file"
+prop_checkFlagAsCommandBashComputed = verify checkFlagAsCommand "#!/bin/bash\n-antigen-$ext-execute"
 checkFlagAsCommand params t = case t of
     T_SimpleCommand _ [] (first:_)
         | isUnquotedFlag first && not (isZshDashFunction first) ->
@@ -6773,10 +6923,35 @@ checkFlagAsCommand params t = case t of
     _ -> return ()
   where
     -- zsh plugins name helper functions like -ftb-fzf or -fast-highlight-init,
-    -- which a single option never looks like
+    -- which a single option never looks like. Antigen also defines --plugin-git
+    -- and calls -antigen-$ext-execute.
     isZshDashFunction word = shellType params == Zsh &&
-        maybe False (`matches` dashFunction) (getLiteralString word)
+        (maybe False isDashName (getLiteralString word) || hasDashPrefix word)
+    isDashName name = name `matches` dashFunction ||
+        S.member name (definedNames params) && not (removedImmediatelyBefore name)
+    removedImmediatelyBefore name = fromMaybe False $ do
+        statement <- find isStatement . NE.toList $ getPath (parentMap params) t
+        earlier <- Map.lookup (getId statement) (zshPriorStatements params)
+        T_Pipeline _ [] [T_Redirecting _ [] command] <- return earlier
+        cmd : args <- getCommandArgv command
+        let literals = map getLiteralString args
+            operands = dropWhile (== Just "--") literals
+        return $ case getLiteralString cmd of
+            Just "unfunction" -> Just name `elem` operands
+            Just "unset" | Just "-f" : rest <- literals ->
+                Just name `elem` dropWhile (== Just "--") rest
+            _ -> False
+    isStatement T_Pipeline {} = True
+    isStatement _ = False
+    hasDashPrefix word = case word of
+        T_NormalWord _ [T_Literal _ prefix, T_DollarBraced _ _ part, T_Literal _ suffix]
+            | prefix `matches` dashPrefix, isVariableName (concat $ oversimplify part) ->
+                let (_, later) = S.split prefix (definedNames params)
+                    candidates = takeWhile (prefix `isPrefixOf`) $ S.toAscList later
+                in any (\name -> suffix `isSuffixOf` name && length name > length prefix + length suffix) candidates
+        _ -> False
     dashFunction = mkRegex "^-[A-Za-z][A-Za-z0-9_]*-[A-Za-z0-9_-]+$"
+    dashPrefix = mkRegex "^-[A-Za-z][A-Za-z0-9_-]*-$"
 
 
 prop_checkEmptyCondition1 = verify checkEmptyCondition "if [ ]; then ..; fi"

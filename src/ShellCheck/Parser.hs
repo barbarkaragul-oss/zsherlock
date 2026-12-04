@@ -5249,16 +5249,17 @@ intendedZshBraces positions notes script
 reparseIndices root = do
     zsh <- isZsh
     -- zsh: subscripts of zsh's own associative arrays, like
-    -- compstate[insert], are strings, not arithmetic
-    reparseIndicesWith (if zsh then zshAssociativeArrays else []) root
+    -- compstate[insert], are strings, not arithmetic.
+    reparseIndicesWith zsh root
 
-reparseIndicesWith extraAssociative root = process root
+reparseIndicesWith zsh root = process root
   where
     process = analyze blank blank f
-    associative = getAssociativeArrays root ++ extraAssociative
-    isAssociative s = s `elem` associative
+    associative = getAssociativeArrays root ++ if zsh then zshAssociativeArrays else []
+    isAssociative id name = name `elem` associative ||
+        zsh && Map.lookup id inferredTargets == Just name
     f (T_Assignment id mode name indices value) = do
-        newIndices <- mapM (fixAssignmentIndex name) indices
+        newIndices <- mapM (fixAssignmentIndex id name) indices
         newValue <- case value of
             (T_Array id2 words) -> do
                 newWords <- mapM (fixIndexElement name) words
@@ -5266,21 +5267,21 @@ reparseIndicesWith extraAssociative root = process root
             x -> return x
         return $ T_Assignment id mode name newIndices newValue
     f (TA_Variable id name indices) = do
-        newIndices <- mapM (fixAssignmentIndex name) indices
+        newIndices <- mapM (fixAssignmentIndex id name) indices
         return $ TA_Variable id name newIndices
     f t = return t
 
     fixIndexElement name word =
         case word of
             T_IndexedElement id indices value -> do
-                new <- mapM (fixAssignmentIndex name) indices
+                new <- mapM (fixAssignmentIndex id name) indices
                 return $ T_IndexedElement id new value
             _ -> return word
 
-    fixAssignmentIndex name word =
+    fixAssignmentIndex owner name word =
         case word of
-            T_UnparsedIndex id pos src -> do
-                idx <- parsed name pos src
+            T_UnparsedIndex _ pos src -> do
+                idx <- parsed owner name pos src
                 process idx -- Recursively parse for cases like x[y[z=1]]=1
             _ -> return word
 
@@ -5295,12 +5296,42 @@ reparseIndicesWith extraAssociative root = process root
     declaredIndexed _ = []
     tokens = Ms.execState (analyze (\t -> Ms.modify (t:)) blank return root) []
 
-    parsed name pos src = do
-        zsh <- isZsh
+    -- Apply producer inference only to a following, direct sibling's
+    -- operands. It cannot retype unrelated names or cross into nested code.
+    inferredTargets = Ms.execState (mapM_ remember $ adjacentStatements root) Map.empty
+    remember (before, after) = forM_ (producer before) $ \name ->
+        unless (Set.member name ownNames) $ case direct after of
+            Just (T_SimpleCommand _ [] (_:args)) -> mapM_ (record name) args
+            Just (T_SimpleCommand _ bindings []) -> mapM_ (record name) bindings
+            Just arithmetic@T_Arithmetic {} -> record name arithmetic
+            _ -> return ()
+    producer statement = direct statement >>= getZshAssociativeTarget (`Set.member` shadowedCommands)
+    direct (T_Annotation _ _ statement) = direct statement
+    direct (T_Pipeline _ [] [T_Redirecting _ [] command]) = Just command
+    direct _ = Nothing
+    record name t = case t of
+        T_DollarExpansion {} -> return ()
+        T_DollarBraceCommandExpansion {} -> return ()
+        T_Backticked {} -> return ()
+        T_ProcSub {} -> return ()
+        OuterToken id inner -> do
+            case t of
+                TA_Variable {} -> Ms.modify' (Map.insert id name)
+                T_Assignment {} -> Ms.modify' (Map.insert id name)
+                T_IndexedElement {} -> Ms.modify' (Map.insert id name)
+                _ -> return ()
+            mapM_ (record name) inner
+    shadowedCommands = Set.fromList $ concatMap declarations tokens
+    declarations (T_Function _ _ _ name _) = [name]
+    declarations (T_SimpleCommand _ _ (cmd:args)) | getLiteralString cmd == Just "alias" =
+        [name | Just arg <- map getLiteralString args, let (name, suffix) = break (== '=') arg, not (null suffix)]
+    declarations _ = []
+
+    parsed id name pos src = do
         -- zsh: subscripts starting with ( have flags, as in a[(i)foo], and a[@]
         -- and a[*] are the whole array
         case () of
-            _ | isAssociative name || (zsh && ("(" `isPrefixOf` src || src `elem` ["@", "*"])) -> key
+            _ | isAssociative id name || (zsh && ("(" `isPrefixOf` src || src `elem` ["@", "*"])) -> key
             -- Once the script identifies an indexed array, a bad arithmetic
             -- subscript is an error, rather than a string-key fallback.
             _ | zsh && name `Set.member` ownNames -> subParse pos (arithmetic <* eof) src
