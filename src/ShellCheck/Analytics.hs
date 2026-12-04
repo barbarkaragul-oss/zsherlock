@@ -3372,10 +3372,17 @@ prop_checkSpacefulnessCfg67 = verifyNot checkSpacefulnessCfg "#!/bin/zsh\nx='a b
 prop_checkSpacefulnessCfg68 = verify checkSpacefulnessCfg "#!/bin/zsh\nsetopt shwordsplit\nx='a b'; ls $x"
 prop_checkSpacefulnessCfg69 = verify checkSpacefulnessCfg "#!/bin/zsh\nemulate -L sh\nx='a b'; ls $x"
 prop_checkSpacefulnessCfg70 = verify checkSpacefulnessCfg "#!/bin/bash\ninteger n; n=$(cmd); echo $n"
-prop_checkSpacefulnessCfg71 = verifyNot checkSpacefulnessCfg "#!/bin/zsh\nsetopt shwordsplit\nf() { local list=($(cmd)); g $list; }"
-prop_checkSpacefulnessCfg72 = verify checkSpacefulnessCfg "#!/bin/zsh\nsetopt shwordsplit ksharrays\nlist=($(cmd)); g $list"
-prop_checkSpacefulnessCfg73 = verify checkSpacefulnessCfg "#!/bin/zsh\nsetopt shwordsplit\nlist=($(cmd)); g ${list[1]}"
-prop_checkSpacefulnessCfg74 = verifyNot checkSpacefulnessCfg "#!/bin/zsh\nsetopt shwordsplit\ng $path"
+prop_checkSpacefulnessCfg71 = verifyCodes checkSpacefulnessCfg [2068] "#!/bin/zsh\nsetopt shwordsplit\nf() { local list=($(cmd)); g $list; }"
+prop_checkSpacefulnessCfg72 = verifyCodes checkSpacefulnessCfg [2086] "#!/bin/zsh\nsetopt shwordsplit ksharrays\nlist=($(cmd)); g $list"
+prop_checkSpacefulnessCfg73 = verifyCodes checkSpacefulnessCfg [2086] "#!/bin/zsh\nsetopt shwordsplit\nlist=($(cmd)); g ${list[1]}"
+prop_checkSpacefulnessCfg74 = verifyCodes checkSpacefulnessCfg [2068] "#!/bin/zsh\nsetopt shwordsplit\ng $path"
+prop_checkSpacefulnessCfg75 = verifyCodes checkSpacefulnessCfg [2086]
+    "#!/bin/zsh\nsetopt shwordsplit\nf() { setopt localoptions ksharrays; local list=($(cmd)); g $list; }"
+prop_checkSpacefulnessCfg76 = verifyCodes checkSpacefulnessCfg [2068] "#!/bin/zsh\nsetopt globsubst\nlist=($(cmd)); g $list"
+prop_checkSpacefulnessCfg77 = verifyNot checkVerboseSpacefulnessCfg "#!/bin/zsh\nsetopt shwordsplit\nlist=(a b); g $list"
+prop_checkSpacefulnessCfg78 = verifyNot checkSpacefulnessCfg
+    "#!/bin/zsh\nsetopt shwordsplit\nlist=($(cmd)); [[ -n $list ]]; x=$list; $list arg"
+prop_checkSpacefulnessCfg79 = verifyNot checkSpacefulnessCfg "#!/bin/zsh\nlist=($(cmd)); g $list"
 
 checkSpacefulnessCfg = checkSpacefulnessCfg' True
 checkVerboseSpacefulnessCfg = checkSpacefulnessCfg' False
@@ -3388,7 +3395,11 @@ checkSpacefulnessCfg' dirtyPass params token@(T_DollarBraced id _ list) =
         unless (name `elem` specialVariablesWithoutSpaces || quotesMayConflictWithSC2281 params token) $
             if dirtyPass
             then
-                if isDefaultAssignment (parentMap params) token
+                if isZshWholeArray bracedString
+                then
+                    err id 2068 $ "Double quote array expansions to avoid re-splitting elements: \"${"
+                        ++ bracedString ++ "[@]}\" (\"$" ++ bracedString ++ "\" would join them)."
+                else if isDefaultAssignment (parentMap params) token
                 then
                     info (getId token) 2223
                              "This default assignment may cause DoS due to globbing. Quote it."
@@ -3396,8 +3407,10 @@ checkSpacefulnessCfg' dirtyPass params token@(T_DollarBraced id _ list) =
                     infoWithFix id 2086 "Double quote to prevent globbing and word splitting." $
                         addDoubleQuotesAround params token
             else
-                styleWithFix id 2248 "Prefer double quoting even when variables don't contain special characters." $
-                    addDoubleQuotesAround params token
+                -- "$array" would join a whole zsh array
+                unless (isZshWholeArray bracedString) $
+                    styleWithFix id 2248 "Prefer double quoting even when variables don't contain special characters." $
+                        addDoubleQuotesAround params token
 
   where
     bracedString = concat $ oversimplify list
@@ -3407,8 +3420,6 @@ checkSpacefulnessCfg' dirtyPass params token@(T_DollarBraced id _ list) =
               not (isArrayExpansion token) -- There's another warning for this
               -- zsh: quotes don't stop $=x or ${(s: :)x} from splitting
               && not (shellType params == Zsh && isZshExplicitSplitOrGlob bracedString)
-              -- zsh: $array is all of its elements, which "$array" would join
-              && not (isZshWholeArray bracedString)
               && not (isCountingReference token)
               && not (isQuoteFree (shellType params) parents token)
               && not (isQuotedAlternativeReference token)
@@ -3425,9 +3436,12 @@ checkSpacefulnessCfg' dirtyPass params token@(T_DollarBraced id _ list) =
         || CF.spaceStatus (CF.variableValue state) == CF.SpaceStatusClean
 
     -- zsh: unless KSH_ARRAYS makes $array its first element, $array is all
-    -- of its elements, and quoting it as advised would join them into one
-    -- word. "${array[@]}" keeps them apart.
+    -- of its elements, and quoting it as "$array" would join them into one
+    -- word. SH_WORD_SPLIT and GLOB_SUBST, which bring zsh to this check, act
+    -- on each element, which "${array[@]}" keeps whole. A function that
+    -- changes these options itself may turn on KSH_ARRAYS: it keeps SC2086.
     isZshWholeArray s = shellType params == Zsh && not (hasZshKshArrays params)
+        && not (zshMayChangeExpansionAt params token)
         && (S.member s (zshArrayAssignments params) || s `elem` zshArrayVariables)
 
     isDefaultAssignment parents token =
