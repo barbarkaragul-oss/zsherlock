@@ -957,6 +957,18 @@ prop_checkPrintfVarZshEscapeTopLevelChanged = verify checkPrintfVar
     "#!/bin/zsh\nRED=\"\\e[31m\"\nf() { RED=$1; }\nwarn() { printf \"${RED}\"; }"
 prop_checkPrintfVarZshEscapeTopLevelDeclared = verify checkPrintfVar
     "#!/bin/zsh\nRED=\"\\e[31m\"\nwarn() { local RED; printf \"${RED}\"; }"
+prop_checkPrintfVarZshEscapeTopLevelPipeline = verifyCodes checkPrintfVar
+    "#!/bin/zsh\nRED='\\e[31m' | cat\nwarn() { printf \"$RED\"; }; warn" [2059]
+prop_checkPrintfVarZshEscapeTopLevelRedirection = verifyCodes checkPrintfVar
+    "#!/bin/zsh\nRED='\\e[31m' > \"$1\"\nwarn() { printf \"$RED\"; }; warn" [2059]
+prop_checkPrintfVarZshEscapeTopLevelAppend = verifyCodes checkPrintfVar
+    "#!/bin/zsh\nRED+='\\e[31m'\nwarn() { printf \"$RED\"; }; warn" [2059]
+prop_checkPrintfVarZshEscapeTopLevelSubscript = verifyCodes checkPrintfVar
+    "#!/bin/zsh\nRED[1]='\\e[31m'\nwarn() { printf \"$RED\"; }; warn" [2059]
+prop_checkPrintfVarZshEscapeTopLevelTemporary = verifyCodes checkPrintfVar
+    "#!/bin/zsh\nRED='\\e[31m'\nwarn() { printf \"$RED\"; }; RED=\"$1\" warn" [2059]
+prop_checkPrintfVarBashEscapeTopLevel = verifyCodes checkPrintfVar
+    "#!/bin/bash\nRED='\\e[31m'\nwarn() { printf \"$RED\"; }; warn" [2059]
 prop_checkPrintfVarZshText = verify checkPrintfVar "#!/bin/zsh\nname=\"world\"\nprintf \"Hello ${name}\\n\""
 prop_checkPrintfVarZshPercent = verify checkPrintfVar "#!/bin/zsh\nRED=\"\\e[31m%\"\nprintf \"${RED}\""
 prop_checkPrintfVarZshReassigned = verify checkPrintfVar "#!/bin/zsh\nRED=\"\\e[31m\"\nRED=$1\nprintf \"${RED}\""
@@ -1024,31 +1036,33 @@ checkPrintfVar = CommandCheck (Exactly "printf") (f . arguments) where
         escapePart (T_DollarBraced _ _ body) = fromMaybe False $ do
             let name = concat $ oversimplify body
             guard $ isVariableName name
-            code <- M.lookup name previous `mplus` setAtTopLevel name
-            return $ isEscapeCode code
+            return $ maybe (setAtTopLevel name) isEscapeCode (M.lookup name previous)
         escapePart _ = False
         isEscapeCode code = fromMaybe False $ do
             rest <- stripPrefix "\\e[" code `mplus` stripPrefix "\\E[" code `mplus` stripPrefix "\\033[" code
             return $ dropWhile (`elem` "0123456789; ") rest `elem` ["m", "q"]
         previous = zshPriorLiteralValues params format
-        -- A colour that the file only sets at its top level, before this
-        -- printf, like AUTOSWITCH_RED="\e[31m" above the functions that print it.
-        -- Any other assignment of the name, in a function or a branch, or a
-        -- declaration, leaves it unknown.
-        setAtTopLevel name = do
-            values <- mapM topLevelValue [(t, d) | Assignment (_, t, n, d) <- variableFlow params, n == name]
-            first : _ <- return values
-            guard $ all isEscapeCode values
-            return first
-        topLevelValue (t, dataType) = do
-            DataString (SourceFrom [value]) <- return dataType
-            guard $ getId t < getId format && atTopLevel t
-            getLiteralString value
-        atTopLevel t = case dropWhile (not . isStatement) . NE.toList $ getPath (parentMap params) t of
-            _ : T_Script {} : _ -> True
+        -- Every observed write must be a standalone scalar assignment in the
+        -- same script, before the use. Prefix, append and element writes
+        -- cannot establish a format value.
+        setAtTopLevel name = case M.lookup name (zshAssignmentSites params) of
+            Just sites@(_:_) -> all (maybe False isEscapeCode . topLevelValue) sites
             _ -> False
-        isStatement T_Pipeline {} = True
-        isStatement _ = False
+        topLevelValue t@(T_Assignment _ Assign _ [] value) = do
+            _ : T_SimpleCommand _ _ [] : T_Redirecting _ [] _ :
+                T_Pipeline _ [] [_] : script@T_Script {} : _ <- return $ filter (not . annotation) (path t)
+            guard $ Just (getId script) == formatScript
+            (start, _) <- M.lookup (getId t) (tokenPositions params)
+            (use, _) <- M.lookup (getId format) (tokenPositions params)
+            guard $ posFile start == posFile use && (posLine start, posColumn start) < (posLine use, posColumn use)
+            getLiteralString value
+        topLevelValue _ = Nothing
+        path = NE.toList . getPath (parentMap params)
+        formatScript = getId <$> find isScript (path format)
+        isScript T_Script {} = True
+        isScript _ = False
+        annotation T_Annotation {} = True
+        annotation _ = False
 
 
 prop_checkGetPrintfFormats1 = getPrintfFormats "%s" == "s"

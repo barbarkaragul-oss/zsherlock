@@ -134,6 +134,8 @@ data Parameters = Parameters {
     zshArrayAssignments :: Set.Set String,
     zshCompatibilityScopes :: Set.Set Id,
     zshPriorStatements :: Map.Map Id Token,
+    -- Includes temporary assignments on calls, which can shadow a global in zsh.
+    zshAssignmentSites :: Map.Map String [Token],
     -- The names that this script sets or declares as a whole, rather than
     -- only element by element as in arr[key]=value
     wholeAssignments   :: Set.Set String,
@@ -331,6 +333,9 @@ makeParameters spec = params
             [name | Assignment (_, _, name, DataArray _) <- variableFlow params],
         zshCompatibilityScopes = zshLocalCompatibilityScopes params root,
         zshPriorStatements = Map.fromList [(getId after, before) | (before, after) <- adjacentStatements root],
+        zshAssignmentSites = Map.fromListWith (++) $
+            [(name, [token]) | Assignment (_, token, name, _) <- variableFlow params]
+            ++ [(name, [token]) | token@(T_Assignment _ _ name _ _) <- Map.elems (idMap params)],
         wholeAssignments =
             let isElement t = case t of
                     T_Assignment _ _ _ (_:_) _ -> True

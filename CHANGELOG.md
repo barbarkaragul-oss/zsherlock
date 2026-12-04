@@ -20,12 +20,14 @@
   variable `mode` (SC2154). A name that the file sets as a whole, a command
   that the file redefines and a bare `stat`, which may be the system's, don't
   count
-- zsh: `printf "$@"` alone, in a function that doesn't set `argv`, passes its
-  caller's format on, and a variable whose value is a terminal escape like
-  `RED="\e[31m"`, set right before the printf or only at the top level of the
-  file before it, is in the format for printf to turn into a colour: neither
-  gets SC2059 any more. `"$*"`, a value with `%` or from `$'...'`, and a
-  variable that is set anywhere else still get it
+- zsh: a function can forward its caller's format and operands with
+  `printf "$@"` or `printf "${argv[@]}"` when the file leaves the positional
+  vector untouched (SC2059). When a format needs literal terminal escapes
+  such as `RED="\e[31m"`, the check accepts immediately preceding literal
+  assignments. It also accepts values whose observed writes are all
+  standalone scalar assignments earlier at the top level of the same script.
+  Temporary assignments on calls, appends and element assignments prevent
+  this top-level inference.
 - zsh: going by the wording, a quoted `~/` is text, not a path (SC2088), in an
   assertion like `assert_eq` whose message says that it prints or displays `~`,
   and in `echo`, `print` or `printf` text that says ` is deprecated` and isn't
