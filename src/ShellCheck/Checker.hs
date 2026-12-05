@@ -497,34 +497,22 @@ prop_zshSameNameScriptChecksGlobQualifiers = result == [2144, 2157]
         csScript = "#!/usr/bin/env zsh\nfunction sz::python {\n  [[ -n *.py(#qN^/) ]] && print python\n}\nsz::python \"$@\""
     }
 
--- zsh: a file in the form of an autoloaded function that calls functions it
--- neither defines nor loads can't run as a script, so it has the options of
--- the shell that autoloads it, like a file without a #! line.
-prop_zshAutoloadFileKeepsGlobQualifiers = null result
-  where
-    result = checkWithSpec [] emptyCheckSpec {
-        csFilename = "sections/sz::python",
-        csScript = "#!/usr/bin/env zsh\nfunction sz::python {\n  [[ -n *.py(#qN^/) ]] || return\n  sz::section python\n}\nsz::python \"$@\""
-    }
-
--- zsh: the same file isn't taken for one when something in it may take
--- EXTENDED_GLOB away, or get the function without the session, in a spelling
--- that the option reader doesn't follow
-prop_zshAutoloadFileWithHiddenChanges = all (elem 2144 . result) [
-    "  noglob unsetopt extendedglob\n  sz::section python",
-    "  noglob unsetopt $'extended\\x67lob'\n  sz::section python",
-    "  unsetopt -m 'extended*'\n  sz::section python",
-    "  disable -p '#'\n  sz::section python",
-    "  command sz::section python",
-    "  noglob source ./lib.zsh\n  sz::section python",
-    "  functions -u sz::section\n  sz::section python",
-    "  function other sz::section { :; }\n  sz::section python",
-    "  $run sz::section python"]
+-- A missing dependency does not stop zsh from running the next command.
+prop_zshSameNameFileWithMissingDependency = all ((== [2144, 2157]) . result) [
+    "[[ -n *.py(#qN^/) ]] || return\n  sz::section python",
+    "sz::section python\n  [[ -n *.py(#qN^/) ]] || return",
+    "sz::section python || [[ -n *.py(#qN^/) ]]"]
   where
     result body = checkWithSpec [] emptyCheckSpec {
         csFilename = "sections/sz::python",
-        csScript = "#!/usr/bin/env zsh\nfunction sz::python {\n  [[ -n *.py(#qN^/) ]] || return\n" ++ body
-            ++ "\n}\nsz::python \"$@\""
+        csScript = "#!/usr/bin/env zsh\nfunction sz::python {\n  " ++ body ++ "\n}\nsz::python \"$@\""
+    }
+
+prop_zshSameNameFileEnablesExtendedGlob = null result
+  where
+    result = checkWithSpec [] emptyCheckSpec {
+        csFilename = "sections/sz::python",
+        csScript = "#!/usr/bin/env zsh\nsetopt extendedglob\nfunction sz::python {\n  [[ -n *.py(#qN^/) ]] || return\n  sz::section python\n}\nsz::python \"$@\""
     }
 
 prop_zshLoadingScriptChecksGlobQualifiers = result == [2144, 2157]
@@ -592,6 +580,13 @@ prop_zshAutoloadFileGlobalsThatAreNone = all ((== [2034]) . result) [
             ++ body ++ "\nprompt_demo_preexec \"$@\""
     }
 
+prop_zshAutoloadFileGlobalRemovedByEval = result == [2034]
+  where
+    result = checkWithSpec [] emptyCheckSpec {
+        csFilename = "lib/prompt_demo_preexec",
+        csScript = "#!/bin/zsh\nprompt_demo_preexec() { :; }\ntypeset -ag demo_preexec_functions=(item)\nbuiltin eval 'unset demo_preexec_functions'\nprompt_demo_preexec \"$@\""
+    }
+
 -- The global that the session reads doesn't make the function's local of the
 -- same name used.
 prop_zshAutoloadFileGlobalKeepsUnusedLocal = result == [2034]
@@ -616,6 +611,13 @@ prop_zshAutoloadedHookSetsRet = null result
     result = checkWithSpec [] emptyCheckSpec {
         csFilename = "lib/utils/+vi-hg-bookmarks",
         csScript = "#!/usr/bin/env zsh\nfunction +vi-hg-bookmarks {\n  hook_com[hg-bookmark-string]=example\n  ret=1\n}\n+vi-hg-bookmarks \"$@\""
+    }
+
+prop_zshSameNameStandaloneHookKeepsRet = result == [2034]
+  where
+    result = checkWithSpec [] emptyCheckSpec {
+        csFilename = "+vi-tool",
+        csScript = "#!/bin/zsh\nfunction +vi-tool { ret=1; }\n+vi-tool \"$@\""
     }
 
 prop_zshCalledHookKeepsUnusedRet = result == [2034]

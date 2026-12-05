@@ -2265,10 +2265,12 @@ isZshSingleMatch token = any single parts || not (any isPattern parts)
     parts = getWordParts token
     single part =
         case part of
-            T_Extglob _ _ words | isZshQualifier part ->
-                any ((`matches` oneMatch) . concat . oversimplify) words
+            T_Extglob _ _ [word] | isZshQualifier part ->
+                concat (oversimplify word) `matches` oneMatch
             _ -> False
-    oneMatch = mkRegex "\\[-?1\\]|Y1([^0-9]|$)"
+    -- These simple qualifiers have no operand that can contain Y1 or [1].
+    -- An e:...: program or a named qualifier can contain that text as data.
+    oneMatch = mkRegex "^#q[[:space:]N./@,]*(\\[-?1\\]|Y1)[[:space:]N./@,]*$"
     isPattern part =
         case part of
             T_Glob {} -> True
@@ -3953,6 +3955,10 @@ prop_checkUnusedZshVcsInfoRunHere = all (verifyTree checkUnusedAssignments) [
     "#!/bin/zsh\nfunction +vi-x { ret=1; }\nadd-zsh-hook precmd '+vi-x'",
     "#!/bin/zsh\nfunction +vi-x helper { ret=1; }\nhelper",
     "#!/bin/zsh\nfunction +vi-x { emulate -L sh; print a | while read -r; do ret=1; done; }"]
+prop_checkUnusedZshVcsInfoUnsetsRet = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nfunction +vi-x { ret=1; unset ret; }"
+prop_checkUnusedZshVcsInfoEscapedHookName = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nfunction +vi-x { ret=1; }\n$'+vi-\\x78'"
 prop_checkUnusedZshVcsInfoOtherHookName = verifyNotTree checkUnusedAssignments
     "#!/bin/zsh\nfunction +vi-x { ret=1; }\nprecmd_functions+=(+vi-xy)"
 prop_checkUnusedBashGlobal = verifyTree checkUnusedAssignments
@@ -4241,9 +4247,8 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
     -- runs under an emulation where a pipeline's last command is one too;
     -- nor for one that this file also runs or hands on by its name, or that
     -- has another: there the assignment makes a variable that nothing reads.
-    -- An alias of the file can be any of these. The call at the end of an
-    -- autoloaded hook file is how zsh runs the hook the first time, inside
-    -- vcs_info.
+    -- An alias of the file can be any of these. When the hook uses the
+    -- caller's hook_com, allow the last self-call used by autoloaded hooks.
     vcsInfoHookOutput name token = name == "ret" && fromMaybe False (do
         let (inside, outside) = break isFunction . NE.toList $ getPath (parentMap params) token
         T_Function _ _ _ function body <- listToMaybe outside
@@ -4251,8 +4256,14 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
         guard $ "+vi-" `isPrefixOf` function && not (zshRunsInSubshell inside)
             && null (zshOtherFunctionNames params) && not (any zshOddFunctionName tokens)
             && not (any zshDefinesAlias tokens)
-        return . not $ any (declaresInHook name) own || any oddEmulation own
-            || any (namesHook function) tokens)
+        let autoloadCall
+                | any writesHookCom own && not (any (declaresInHook "hook_com") own) = zshAutoloadCall params
+                | otherwise = Nothing
+        return . not $ any (declaresInHook name) own || any (unsets name) own || any oddEmulation own
+            || any (namesHook function autoloadCall) tokens)
+    writesHookCom x = case x of
+        T_Assignment _ _ "hook_com" (_:_) _ -> True
+        _ -> False
     declaresInHook name x = case zshRunning ("eval" : declarations) x of
         Just ("eval", _) -> True
         Just (_, args) -> any (mayName name) args
@@ -4268,10 +4279,15 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
         Just (_, args) -> maybe True ((`notElem` [[], ["zsh"]]) . dropWhile (`elem` ["-L", "-R", "-LR", "-RL"]))
             (mapM getLiteralString args)
         Nothing -> False
-    namesHook function x = case x of
-        T_NormalWord {} -> any (mentions function) (concat (oversimplify x) : [s | T_Literal _ s <- execWriter $ doAnalysis (tell . (:[])) x])
-            && not (any ((`elem` maybeToList (zshAutoloadCall params)) . getId) . NE.toList $ getPath (parentMap params) x)
+    namesHook function autoloadCall x = case x of
+        T_NormalWord {} -> any (mentions function) (zshText x : mapMaybe literalPiece pieces)
+            && not (any ((`elem` maybeToList autoloadCall) . getId) $ getPath (parentMap params) x)
         _ -> False
+      where
+        pieces = execWriter $ doAnalysis (tell . (:[])) x
+        literalPiece (T_Literal _ text) = Just text
+        literalPiece part@T_DollarSingleQuoted {} = Just $ zshText part
+        literalPiece _ = Nothing
     mentions name s = or [name `isPrefixOf` rest && edge (take 1 $ reverse before) && edge (take 1 $ drop (length name) rest)
         | (before, rest) <- zip (inits s) (tails s)]
     edge = all (\c -> not (isAlphaNum c) && c `notElem` "_+.")
@@ -4284,18 +4300,24 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
     -- -g is needed either way; in a subshell or a job of its own, where it
     -- makes nothing that lasts; when the top level declares the name local,
     -- which -g then sets; or when the file unsets it.
-    isAutoloadedGlobal name token =
+    isAutoloadedGlobal name token = fromMaybe False $ do
+        guard $ isJust (zshAutoloadCall params)
+        T_Redirecting _ _ cmd@T_SimpleCommand {} <- getClosestCommand (parentMap params) token
+        declaration <- getCommandName cmd
+        guard $ declaration `elem` ["typeset", "declare", "integer", "float", "readonly"]
+            && "g" `elem` map snd (getAllFlags cmd)
         let path = NE.toList $ getPath (parentMap params) token
-        in isJust (zshAutoloadCall params) && not (any isFunctionOrAnonymous path)
-        && not (zshRunsInSubshell path) && not (S.member name topLocalNames) && not (any (unsets name) tokens)
-        && fromMaybe False (do
-            T_Redirecting _ _ cmd@T_SimpleCommand {} <- getClosestCommand (parentMap params) token
-            declaration <- getCommandName cmd
-            return $ declaration `elem` ["typeset", "declare", "integer", "float", "readonly"]
-                && "g" `elem` map snd (getAllFlags cmd))
-    unsets name x = case zshRunning ["unset"] x of
-        Just (_, args) -> any (maybe True (\s -> s == name || take 1 s == "-" && 'm' `elem` s) . getLiteralString) args
-        Nothing -> False
+        return $ not (any isFunctionOrAnonymous path || zshRunsInSubshell path)
+            && not (S.member name topLocalNames || canEval || canUnsetAny || S.member name literalUnsets)
+    canEval = any (isJust . zshRunning ["eval"]) tokens
+    unsetArguments = concatMap unsetWords tokens
+    canUnsetAny = any (maybe True isPatternUnset) unsetArguments
+    literalUnsets = S.fromList $ catMaybes unsetArguments
+    unsets name x = any (maybe True (\s -> s == name || isPatternUnset s)) (unsetWords x)
+    isPatternUnset s = take 1 s == "-" && 'm' `elem` s
+    unsetWords x = case zshRunning ["unset"] x of
+        Just (_, args) -> map getLiteralString args
+        Nothing -> []
     topLocalNames = S.fromList [name | Assignment (base@T_SimpleCommand {}, _, name, _) <- flow,
         not (any isFunctionOrAnonymous . NE.toList $ getPath (parentMap params) base),
         case getCommandName base of
@@ -6297,6 +6319,8 @@ prop_checkTestArgumentSplittingZsh4 = verify checkTestArgumentSplitting "#!/bin/
 prop_checkTestArgumentSplittingZsh5 = verify checkTestArgumentSplitting "#!/bin/zsh\nsetopt extendedglob\n[[ -f *.log(#qN) ]]"
 prop_checkTestArgumentSplittingZsh6 = verifyNot checkTestArgumentSplitting "#!/bin/zsh\nsetopt extendedglob\n[[ -f *.log(#qN[1]) && -d *(#qN/Y1) ]]"
 prop_checkTestArgumentSplittingZshTenMatches = verify checkTestArgumentSplitting "#!/bin/zsh\nsetopt extendedglob\n[[ -f *.log(#qNY10) ]]"
+prop_checkTestArgumentSplittingZshQualifierPayload = verify checkTestArgumentSplitting
+    "#!/bin/zsh\nsetopt extendedglob\n[[ -f *.log(#qNe:'true Y1':) ]]"
 prop_checkTestArgumentSplittingZsh7 = verify checkTestArgumentSplitting "#!/bin/zsh\n[[ -n *.log(#qN) ]]"
 prop_checkTestArgumentSplittingZsh8 = verifyNot checkTestArgumentSplitting "# shellcheck shell=zsh\n[[ -n *.log(#qN) ]]"
 prop_checkTestArgumentSplittingZsh10 = verifyNot checkTestArgumentSplitting "#!/bin/zsh\n[[ ! $as =~ ^(${(j:|:)candidates[@]})$ ]]"
@@ -6430,6 +6454,10 @@ prop_checkReadWithoutRZshDroppedLetters = verifyCodes checkReadWithoutR [2162, 2
     "#!/bin/zsh\nread -tr 5 line\nread -u 0 -tk 5 line\nread -tr line\nread -rt 5 line\nread -u 0 -kr 5 key"
 prop_checkReadWithoutRZshOperandThenDelimiter = verifyCodes checkReadWithoutR [2162]
     "#!/bin/zsh\nread -t $timeout -d -r line\nread -t $timeout -d : -r line"
+prop_checkReadWithoutRZshExpandedOptionDelimiter = verifyCodes checkReadWithoutR [2162, 2162, 2162]
+    "#!/bin/zsh\nmode=-E\nread \"$mode\" -d -r line\nmode=-d\nread -t \"$mode\" -r line\nmode=-d\nread -t $mode -r line\nmode=-E\nread \"$mode\" -r line"
+prop_checkReadWithoutRZshUnknownOptionDelimiter = verifyCodes checkReadWithoutR [2162]
+    "#!/bin/zsh\nread \"$mode\" -d -r line"
 prop_checkReadWithoutR2 = verifyNot checkReadWithoutR "read -ar foo"
 prop_checkReadWithoutR3 = verifyNot checkReadWithoutR "read -t 0"
 prop_checkReadWithoutR4 = verifyNot checkReadWithoutR "read -t 0 && read --d '' -r bar"
@@ -6441,15 +6469,24 @@ checkReadWithoutR params t@(T_SimpleCommand _ _ commandWords) | t `isUnqualified
   where
     isZsh = shellType params == Zsh
     flags = if isZsh then map (:[]) zshOptions else map snd (getAllFlags t)
-    -- zsh's reading of the options starts after read itself, which can follow
-    -- `builtin`. It can't be followed past an operand that's an expansion, as
-    -- in -t $timeout -k 1, so there the letters of the later options count.
+    -- Start after the effective read and count only options the parser
+    -- reaches. A quoted name can stand for a recent literal assignment.
     readArguments = drop 1 $ dropWhile ((/= getId (getCommandTokenOrThis t)) . getId) commandWords
-    (parsedOptions, unparsed) = zshReadOptions readArguments
-    zshOptions = parsedOptions ++ case unparsed of
-        word : later | isNothing (getLiteralString word) ->
-            concat [letters | Just ('-':letters) <- map getLiteralString later]
-        _ -> []
+    zshOptions = fst $ zshReadOptionsWith readLiteral readArguments
+    prior = zshPriorLiteralValues params t
+    readLiteral arg = getLiteralString arg `mplus` expandedLiteral arg
+    expandedLiteral (T_NormalWord _ [T_DoubleQuoted _ [T_DollarBraced _ _ body]]) =
+        parameterValue body
+    expandedLiteral (T_NormalWord _ [T_DollarBraced _ _ body])
+        | isNativeZsh params && not (zshMayChangeExpansionAt params t) = do
+            value <- parameterValue body
+            guard $ not (null value)
+            return value
+    expandedLiteral _ = Nothing
+    parameterValue body = do
+        name <- getLiteralString body
+        guard $ isVariableName name
+        Map.lookup name prior
     -- Completion modes and single-key input do not use -r to read a line.
     readsZshRaw = isZsh && any (`elem` "kqcl") zshOptions
     -- zsh's read -t 0 reads a line that is waiting.
