@@ -74,6 +74,7 @@ checkScript sys spec = do
                 as {
                     asScript = root,
                     asFilename = csFilename spec,
+                    asZshOtherFunctionNames = prZshOtherFunctionNames result,
                     asShellType = csShellTypeOverride spec,
                     asFallbackShell = shellFromFilename (csFilename spec) `mplus` shellFromFirstLine (csScript spec),
                     asCheckSourced = csCheckSourced spec,
@@ -506,6 +507,26 @@ prop_zshAutoloadFileKeepsGlobQualifiers = null result
         csScript = "#!/usr/bin/env zsh\nfunction sz::python {\n  [[ -n *.py(#qN^/) ]] || return\n  sz::section python\n}\nsz::python \"$@\""
     }
 
+-- zsh: the same file isn't taken for one when something in it may take
+-- EXTENDED_GLOB away, or get the function without the session, in a spelling
+-- that the option reader doesn't follow
+prop_zshAutoloadFileWithHiddenChanges = all (elem 2144 . result) [
+    "  noglob unsetopt extendedglob\n  sz::section python",
+    "  noglob unsetopt $'extended\\x67lob'\n  sz::section python",
+    "  unsetopt -m 'extended*'\n  sz::section python",
+    "  disable -p '#'\n  sz::section python",
+    "  command sz::section python",
+    "  noglob source ./lib.zsh\n  sz::section python",
+    "  functions -u sz::section\n  sz::section python",
+    "  function other sz::section { :; }\n  sz::section python",
+    "  $run sz::section python"]
+  where
+    result body = checkWithSpec [] emptyCheckSpec {
+        csFilename = "sections/sz::python",
+        csScript = "#!/usr/bin/env zsh\nfunction sz::python {\n  [[ -n *.py(#qN^/) ]] || return\n" ++ body
+            ++ "\n}\nsz::python \"$@\""
+    }
+
 prop_zshLoadingScriptChecksGlobQualifiers = result == [2144, 2157]
   where
     result = checkWithSpec [] emptyCheckSpec {
@@ -552,6 +573,32 @@ prop_zshAutoloadFileKeepsUnusedLocals = result == [2034]
     result = checkWithSpec [] emptyCheckSpec {
         csFilename = "lib/prompt_demo_preexec",
         csScript = "#!/usr/bin/env zsh\nfunction prompt_demo_preexec {\n  run-demo-hook preexec\n}\ntypeset -a demo_preexec_functions\nprompt_demo_preexec \"$@\""
+    }
+
+-- -g makes no global in a subshell, a job of its own or a pipeline it isn't
+-- the last command of, and sets the local when the top level declared one.
+-- In an anonymous function it's needed either way, so it says nothing.
+prop_zshAutoloadFileGlobalsThatAreNone = all ((== [2034]) . result) [
+    "( typeset -ag demo_preexec_functions )",
+    "typeset -ag demo_preexec_functions &",
+    "typeset -ag demo_preexec_functions | cat",
+    "() { typeset -ag demo_preexec_functions; }",
+    "typeset demo_preexec_functions\ntypeset -ag demo_preexec_functions",
+    "typeset -ag demo_preexec_functions\nunset -m 'demo_*'"]
+  where
+    result body = checkWithSpec [] emptyCheckSpec {
+        csFilename = "lib/prompt_demo_preexec",
+        csScript = "#!/usr/bin/env zsh\nfunction prompt_demo_preexec {\n  run-demo-hook preexec\n}\n"
+            ++ body ++ "\nprompt_demo_preexec \"$@\""
+    }
+
+-- The global that the session reads doesn't make the function's local of the
+-- same name used.
+prop_zshAutoloadFileGlobalKeepsUnusedLocal = result == [2034]
+  where
+    result = checkWithSpec [] emptyCheckSpec {
+        csFilename = "lib/prompt_demo_preexec",
+        csScript = "#!/usr/bin/env zsh\nfunction prompt_demo_preexec {\n  local demo_preexec_functions=x\n  run-demo-hook preexec\n}\ntypeset -ag demo_preexec_functions\nprompt_demo_preexec \"$@\""
     }
 
 prop_zshSameNameHookKeepsUnusedAssignment = result == [2034]

@@ -171,7 +171,10 @@ data UserState = UserState {
     parseNotes :: [ParseNote],
     hereDocMap :: Map.Map Id [Token],
     pendingHereDocs :: [HereDocContext],
-    parseShellType :: Shell
+    parseShellType :: Shell,
+    -- zsh: the names after the first one of the function definitions with
+    -- several names, which have no token
+    zshOtherFunctionNames :: [String]
 }
 initialUserState = UserState {
     lastId = Id $ -1,
@@ -179,7 +182,8 @@ initialUserState = UserState {
     parseNotes = [],
     hereDocMap = Map.empty,
     pendingHereDocs = [],
-    parseShellType = Bash
+    parseShellType = Bash,
+    zshOtherFunctionNames = []
 }
 
 codeForParseNote (ParseNote _ _ _ code _) = code
@@ -4063,14 +4067,20 @@ readFunctionDefinition = called "function" $ do
         readZshFunctionName = many1 $ noneOf " \t\r\n;&|()<>"
 
         -- zsh can define several functions with the same body, as in
-        -- `function mkcd takedir { ..; }`. Only the first name is kept.
+        -- `function mkcd takedir { ..; }`. The token gets the first name. The
+        -- others are kept in the state, for the checks that ask what a file
+        -- defines.
         readZshFunctionNames = do
             first <- readZshFunctionName
-            many . try $ do
+            others <- many . try $ do
                 spacing
                 notFollowedBy2 $ oneOf "{("
                 readZshFunctionName
+            alsoDefines others
             return first
+
+        alsoDefines names = when (not $ null names) $
+            modifyState $ \state -> state { zshOtherFunctionNames = names ++ zshOtherFunctionNames state }
 
         -- zsh: any other word followed by (), as in `widget_${name}() { ..; }`
         -- or `→check() { ..; }`. A word with = or quotes, like arr=(), isn't a name.
@@ -4083,9 +4093,9 @@ readFunctionDefinition = called "function" $ do
             return $ \id -> T_Function id (FunctionKeyword False) (FunctionParentheses True) name
 
         -- zsh: several names, or names with quotes or expansions, followed by
-        -- (), as in `a b () { ..; }` or `"$p"_x() { ..; }`. Only the first name
-        -- is kept. A quick look for () on the line comes first, since every
-        -- command passes through here.
+        -- (), as in `a b () { ..; }` or `"$p"_x() { ..; }`. The token gets the
+        -- first name, and the others are kept as above. A quick look for () on
+        -- the line comes first, since every command passes through here.
         readZshNamesWithoutFunction = do
             zshOnly
             input <- getInput
@@ -4094,6 +4104,7 @@ readFunctionDefinition = called "function" $ do
             guard isDefinition
             names <- readZshNames
             string "()"
+            alsoDefines (drop 1 names)
             return $ \id -> T_Function id (FunctionKeyword False) (FunctionParentheses True) (head names)
 
         readZshNames = do
@@ -5104,7 +5115,8 @@ parseShell env name contents = do
             return newParseResult {
                 prComments = map toPositionedComment $ filter (not . isIntendedBrace) $ filter (not . isFineInZsh) $ filter (not . isScriptLevelDisabled) notes,
                 prTokenPositions = Map.map startEndPosToPos (positionMap userstate),
-                prRoot = Just script
+                prRoot = Just script,
+                prZshOtherFunctionNames = zshOtherFunctionNames userstate
             }
         Left err -> do
             let context = contextStack state

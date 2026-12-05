@@ -150,6 +150,10 @@ data Parameters = Parameters {
     wholeAssignments   :: Set.Set String,
     -- The names of functions and aliases that this script defines
     definedNames       :: Set.Set String,
+    -- zsh: the names after the first one of the function definitions with
+    -- several names, as in `function mkcd takedir { ..; }`. They have no
+    -- token, so definedNames doesn't have them: see zshDefinedNames.
+    zshOtherFunctionNames :: [String],
     -- A map from Id to Token
     idMap              :: Map.Map Id Token,
     -- A map from Id to parent Token
@@ -195,7 +199,8 @@ defaultSpec pr = spec {
     asShellType = Nothing,
     asCheckSourced = False,
     asExecutionMode = Executed,
-    asTokenPositions = prTokenPositions pr
+    asTokenPositions = prTokenPositions pr,
+    asZshOtherFunctionNames = prZshOtherFunctionNames pr
 } where spec = newAnalysisSpec (fromJust $ prRoot pr)
 
 pScript s =
@@ -325,8 +330,8 @@ makeParameters spec = params
             shellType params == Zsh && containsZshOption ["globsubst"] ["sh", "ksh", "csh"] root,
         hasZshExtendedGlob =
             shellType params == Zsh && (not (hasShebang root) || zshSets "extendedglob"
-                || isJust (zshAutoloadCall params) && zshNeedsSession (definedNames params) root
-                    && not (any resetsExtendedGlob zshChanges)),
+                || isJust (zshAutoloadCall params) && zshNeedsSession params
+                    && not (any resetsExtendedGlob zshChanges) && zshKeepsSessionGlob params),
         zshAutoloadCall =
             if shellType params == Zsh then zshAutoloadSelfCall (asFilename spec) root else Nothing,
         hasZshMultios =
@@ -368,6 +373,7 @@ makeParameters spec = params
                         [takeWhile (/= '=') s | s <- map onlyLiteralString args, '=' `elem` s]
                     _ -> []
             in Set.fromList . execWriter $ doAnalysis (tell . names) root,
+        zshOtherFunctionNames = asZshOtherFunctionNames spec,
         tokenPositions = asTokenPositions spec,
         cfgAnalysis = do
             guard $ extendedAnalysisMode /= ExtendedAnalysisNone
@@ -957,11 +963,190 @@ zshAutoloadSelfCall filename root = do
         T_Function _ _ _ function _ -> function == name
         _ -> False
 
+-- zsh: the words that can name the command that a simple command runs, each
+-- with the words after it: the first one, and the next one after a precommand
+-- modifier or an option of one, as in `noglob typeset -a name`. The command
+-- after nocorrect or time is a token of its own. A name that isn't written
+-- out is Nothing.
+zshNamedCommands :: [Token] -> [(Maybe String, [Token])]
+zshNamedCommands commandWords = case commandWords of
+    w : rest | maybe False (\s -> s `elem` precommands || "-" `isPrefixOf` s) (getLiteralString w) ->
+        (getLiteralString w, rest) : zshNamedCommands rest
+    w@(T_NormalWord {}) : rest -> [(getLiteralString w, rest)]
+    _ -> []
+  where
+    precommands = "command" : "exec" : "time" : zshPrecommandModifiers
+
+-- Whether a simple command runs one of these commands, and its arguments
+zshRunning :: [String] -> Token -> Maybe (String, [Token])
+zshRunning names t = case t of
+    T_SimpleCommand _ _ commandWords ->
+        listToMaybe [(c, args) | (Just c, args) <- zshNamedCommands commandWords, c `elem` names]
+    _ -> Nothing
+
+-- zsh has many ways to change what a later command does without a command
+-- that says so where a check would look: an option named by a pattern or a
+-- variable, emulate, the tables of options, functions and aliases, eval, an
+-- alias, a trap, a style with code, the prompt of XTRACE. The functions from
+-- here to zshKeepsSessionGlob ask about them. They take all the tokens of a
+-- file, at any depth: a subshell that sets an option and then calls a
+-- function changes what that function does too.
+zshTokensOf = Map.elems . idMap . zshOptionsTest
+
+-- The text of a word, or of a piece of one, as zsh reads it: with the
+-- escapes of $'..' decoded, as getLiteralString does for the words that are
+-- written out. An expansion stays what oversimplify makes of it.
+zshText :: Token -> String
+zshText t = case t of
+    T_DollarSingleQuoted _ s -> fromMaybe s (getLiteralString t)
+    T_NormalWord _ parts -> concatMap zshText parts
+    T_DoubleQuoted _ parts -> concatMap zshText parts
+    _ -> concat (oversimplify t)
+
+-- Every setopt, unsetopt and set, also behind noglob and the like, says in
+-- plain words what it changes: its words (for set, the ones before --) are
+-- literal, and no option word has an m, with which setopt takes patterns, or
+-- a y, the letter of SH_WORD_SPLIT.
+prop_zshOptionCommandsArePlain1 = all (zshOptionCommandsArePlain . zshTokensOf) [
+    "setopt localoptions EXTENDED_GLOB", "set -e -o pipefail", "set -- $argv", "builtin unsetopt beep",
+    "print setopt $x", "f() { emulate -L zsh; setopt nullglob; }"]
+prop_zshOptionCommandsArePlain2 = not $ any (zshOptionCommandsArePlain . zshTokensOf) [
+    "setopt $options", "setopt -m 'sh*'", "unsetopt -m x", "noglob setopt $x", "- setopt -y", "set $flags",
+    "f() { ( command set -y ) }", "setopt {a,b}", "set +y"]
+zshOptionCommandsArePlain :: [Token] -> Bool
+zshOptionCommandsArePlain = all plain
+  where
+    plain t = case zshRunning ["setopt", "unsetopt", "set"] t of
+        Just (command, args) -> all (maybe False plainWord . getLiteralString) $
+            if command == "set" then takeWhile ((/= Just "--") . getLiteralString) args else args
+        Nothing -> True
+    plainWord s = not (take 1 s `elem` ["-", "+"] && any (`elem` "my") s)
+
+-- Whether a piece of the file's text names one of these options, in any
+-- case, with or without _ and -, and also as a part of a word: in
+-- noshwordsplit, in -oshwordsplit, in a string for eval, in an alias, in the
+-- #! line. A name can be written in pieces, as in sh"word"split, and with
+-- the escapes of $'..', as in $'sh\x77ordsplit'.
+prop_zshMentionsOption3 = all (zshMentionsOption ["shwordsplit"] . zshTokensOf) [
+    "noglob setopt $'sh\\x77ordsplit'", "k=$'SH_\\u0057ORD_SPLIT'", "x=\"a\"$'sh\\167ord'split"]
+    && not (zshMentionsOption ["shwordsplit"] $ zshTokensOf "print $'sh\\\\x77ordsplit'")
+prop_zshMentionsOption1 = all (zshMentionsOption ["shwordsplit"] . zshTokensOf) [
+    "setopt SH_WORD_SPLIT", "set -oshwordsplit", "unsetopt no_sh_word_split", "alias x='setopt shwordsplit'",
+    "setopt sh\"word\"split", "f() { ( noglob setopt shwordsplit ) }", "x=\"setopt ShWordSplit now\""]
+    && zshMentionsOption ["shwordsplit"]
+        (Map.elems . idMap . makeParameters . defaultSpec $ pScript "#!/bin/zsh --sh-word-split\ntrue")
+prop_zshMentionsOption2 = not $ any (zshMentionsOption ["shwordsplit", "globsubst"] . zshTokensOf) [
+    "setopt localoptions extendedglob", "print -r -- $words", "# setopt shwordsplit\ntrue", "split=$sh"]
+zshMentionsOption :: [String] -> [Token] -> Bool
+zshMentionsOption options = any mentions
+  where
+    mentions t = case t of
+        T_Literal _ s -> named s
+        T_SingleQuoted _ s -> named s
+        T_DollarSingleQuoted {} -> named (zshText t)
+        T_Glob _ s -> named s
+        T_UnparsedIndex _ _ s -> named s
+        TA_Variable _ s _ -> named s
+        T_NormalWord {} -> named (zshText t)
+        T_DoubleQuoted {} -> named (zshText t)
+        _ -> False
+    named s =
+        let text = map toLower $ filter (`notElem` "_-\\") s
+        in any (`isInfixOf` text) options
+
+-- Whether the file may assign to one of these parameters in some way: with
+-- an assignment, in an expansion that assigns, as the variable of a loop, in
+-- arithmetic, as a word of a command (read, typeset, print -v and set -A
+-- take names), or with a subscript in a piece of text, as in
+-- read 'functions[name]', also when the name is spelled with the escapes of
+-- $'..'. An expansion that only reads it doesn't count.
+prop_zshMayAssign3 = all (zshMayAssign ["options"] . zshTokensOf) [
+    "typeset -g $'opti\\x6fns['$k']=on'", "read $'opti\\x6fns['$k']' <<< on", "n=$'opti\\x6fns'"]
+prop_zshMayAssign1 = all (zshMayAssign ["functions", "options"] . zshTokensOf) [
+    "functions[x]=y", "options+=(a on)", "read -r 'functions[x]'", "typeset -g 'options[a]=on'",
+    ": ${functions[x]::=y}", ": ${(A)options::=a on}", "set -A options a on", "for options in a; do :; done",
+    "n='functions[x]'", "typeset -n ref=options", "(( options[a] = 1 ))", "print -v \"functions[$n]\" x",
+    ": ${${functions[x]::=y}}"]
+prop_zshMayAssign2 = not $ any (zshMayAssign ["functions", "options"] . zshTokensOf) [
+    "setopt LOCAL_OPTIONS", "setopt localoptions", "my_functions[x]=y", "print $my_options[x]",
+    "print 'usage: tool [options]'", "print ${functions_dir}/x", "print -- --options", "print options:",
+    "(( $+functions[x] )) || return", "print ${(k)options} $options[a] \"${functions[x]}\"", "cd functions/x",
+    "[[ -n ${functions[x]:-} ]]"]
+zshMayAssign :: [String] -> [Token] -> Bool
+zshMayAssign names tokens = any assigns tokens
+  where
+    assigns t = case t of
+        T_Assignment _ _ name _ _ -> name `elem` names
+        T_DollarBraced _ _ l -> let text = concat (oversimplify l) in '=' `elem` text && wholeName ' ' text
+        TA_Variable _ name _ -> name `elem` names
+        T_ForIn _ variables _ _ -> any (`elem` names) variables
+        T_SelectIn _ variable _ _ -> variable `elem` names
+        T_Literal id s -> not (Set.member id reads) && subscripted ' ' s
+        T_SingleQuoted _ s -> subscripted ' ' s
+        T_DollarSingleQuoted {} -> subscripted ' ' (zshText t)
+        T_NormalWord id _ -> not (Set.member id reads) && maybe False namedBy (getLiteralString t)
+        _ -> False
+    -- The text of the expansions that only read
+    reads = Set.fromList $ concat
+        [getId l : map getId parts
+        | T_DollarBraced _ _ l@(T_NormalWord _ parts) <- tokens, '=' `notElem` concat (oversimplify l)]
+    -- A word that is one of the names, alone or with a subscript or an =
+    namedBy s =
+        let (name, rest) = span isVariableChar s
+        in name `elem` names && (null rest || take 1 rest `elem` ["[", "="] || "+=" `isPrefixOf` rest)
+    -- One of the names, not as a part of a longer name
+    wholeName before s = case s of
+        c : rest -> not (isVariableChar before) && any (startsWhole s) names || wholeName c rest
+        [] -> False
+    startsWhole s n = n `isPrefixOf` s && not (any isVariableChar . take 1 $ drop (length n) s)
+    -- One of the names with a subscript
+    subscripted before s = case s of
+        c : rest -> not (isVariableChar before) && any (\n -> (n ++ "[") `isPrefixOf` s) names
+            || subscripted c rest
+        [] -> False
+
+-- A command whose name isn't written out can be any command
+zshHasUnnamedCommand :: [Token] -> Bool
+zshHasUnnamedCommand = any unnamed
+  where
+    unnamed t = case t of
+        T_SimpleCommand _ _ commandWords -> any (isNothing . fst) (zshNamedCommands commandWords)
+        _ -> False
+
+-- A function name that isn't plain text. zsh takes quotes and backslashes
+-- away and expands the rest, so the name that it defines can't be read here,
+-- as in function "TRAPDEBUG" { ..; }. In function -T name { ..; } the first
+-- word is an option.
+zshOddName :: String -> Bool
+zshOddName name = "-" `isPrefixOf` name || any (`elem` "\"'\\$`{}*?[]~=") name
+zshOddFunctionName :: Token -> Bool
+zshOddFunctionName t = case t of
+    T_Function _ _ _ name _ -> zshOddName name
+    _ -> False
+
+-- An alias command that may define an alias: one with a word that has an =,
+-- that starts with - or +, or that isn't written out. `alias name` only
+-- lists.
+zshDefinesAlias :: Token -> Bool
+zshDefinesAlias t = case zshRunning ["alias"] t of
+    Just (_, args) -> any (maybe True (\s -> '=' `elem` s || take 1 s `elem` ["-", "+"]) . getLiteralString) args
+    Nothing -> False
+
+-- The names of the functions and aliases of the file, with the later names
+-- of the definitions that have several
+zshDefinedNames :: Parameters -> Set.Set String
+zshDefinedNames params = Set.union (definedNames params) (Set.fromList $ zshOtherFunctionNames params)
+
 -- zsh: does this file call a function that it neither defines nor loads?
 -- Names like _foo, .foo, +foo and foo::bar are functions by convention, where
 -- .venv/bin/tool is a path. Run on its own, the file would fail at the first
 -- of them with "command not found", so it's written for a shell that has
--- them. With source, autoload or eval it may get them itself.
+-- them. Only a command that is the name itself counts as the call: command
+-- _foo looks for a program. And the file must not be able to get the
+-- function itself: with source, autoload or eval, also behind noglob and the
+-- like, with functions -u or typeset -fu, with emulate -c, through a command
+-- whose name isn't written out, with alias or hash, through the tables of
+-- functions and aliases, or in a definition whose name isn't plain text.
 prop_zshNeedsSession1 = zshNeedsSessionTest "f() { ns::helper; }\nf \"$@\""
 prop_zshNeedsSession2 = not $ zshNeedsSessionTest "ns::helper() { true; }\nf() { ns::helper; }\nf \"$@\""
 prop_zshNeedsSession3 = not $ any zshNeedsSessionTest [
@@ -970,17 +1155,111 @@ prop_zshNeedsSession3 = not $ any zshNeedsSessionTest [
     "eval \"$(tool init)\"\nf() { ns::helper; }\nf \"$@\"",
     "f() { helper; print done; }\nf \"$@\"",
     "f() { .venv/bin/python -V; _build/run; }\nf \"$@\""]
-zshNeedsSessionTest s = let params = zshOptionsTest s in zshNeedsSession (definedNames params) (rootNode params)
-zshNeedsSession :: Set.Set String -> Token -> Bool
-zshNeedsSession defined root = any fromOutside names && not (any (`elem` ["source", ".", "autoload", "eval"]) names)
+prop_zshNeedsSession4 = not $ any zshNeedsSessionTest [
+    "f() { command ns::helper; }\nf \"$@\"",
+    "f() { builtin ns::helper; }\nf \"$@\"",
+    "noglob source lib.zsh\nf() { ns::helper; }\nf \"$@\"",
+    "functions -u ns::helper\nf() { ns::helper; }\nf \"$@\"",
+    "typeset -fu ns::helper\nf() { ns::helper; }\nf \"$@\"",
+    "functions[ns::helper]='true'\nf() { ns::helper; }\nf \"$@\"",
+    "function \"ns::helper\" { true; }\nf() { ns::helper; }\nf \"$@\"",
+    "function other ns::helper { true; }\nf() { ns::helper; }\nf \"$@\"",
+    "other ns::helper () { true; }\nf() { ns::helper; }\nf \"$@\"",
+    "alias $name=true\nf() { ns::helper; }\nf \"$@\"",
+    "hash ns::helper=/bin/true\nf() { ns::helper; }\nf \"$@\"",
+    "f() { ns::helper; $loader; }\nf \"$@\"",
+    "emulate zsh -c 'source lib.zsh'\nf() { ns::helper; }\nf \"$@\""]
+prop_zshNeedsSession5 = all zshNeedsSessionTest [
+    "f() { (( $+functions[ns::other] )) && ns::helper; }\nf \"$@\"",
+    "typeset -ag hooks_{a,b}_functions\nf() { local dir=$1; typeset -g \"$2\"=\"$dir\"; ns::helper; }\nf \"$@\""]
+prop_zshNeedsSession6 =
+    zshNeedsSessionTest "alias run-help > /dev/null && unalias run-help\nf() { ns::helper; }\nf \"$@\""
+    && not (zshNeedsSessionTest "alias -g ns::helper=true\nf() { ns::helper; }\nf \"$@\"")
+zshNeedsSessionTest = zshNeedsSession . zshOptionsTest
+zshNeedsSession :: Parameters -> Bool
+zshNeedsSession params = any fromOutside called && not getsThemItself
   where
-    names = execWriter $ doAnalysis (tell . commandName) root
-    commandName t = case t of
-        T_SimpleCommand {} -> maybeToList $ getCommandName t
-        _ -> []
+    tokens = Map.elems (idMap params)
+    defined = zshDefinedNames params
+    called = [name | T_SimpleCommand _ _ (word : _) <- tokens, Just name <- [getLiteralString word]]
+    getsThemItself = zshHasUnnamedCommand tokens
+        || any (isJust . zshRunning loaders) tokens || any zshDefinesAlias tokens
+        || any marksFunctions tokens
+        || zshMayAssign ["functions", "aliases", "galiases", "saliases", "dis_functions", "dis_aliases"] tokens
+        || any zshOddFunctionName tokens || any zshOddName (zshOtherFunctionNames params)
+    loaders = ["source", ".", "autoload", "eval", "emulate", "hash", "functions"]
+    -- typeset -fu name is autoload, and an option that isn't written out can
+    -- be it. A word with an = or one that starts with other text isn't an
+    -- option.
+    marksFunctions t = case zshRunning ["typeset", "declare", "local"] t of
+        Just (_, args) -> any functionOption args
+        Nothing -> False
+    functionOption arg = case arg of
+        T_NormalWord _ parts | any (elem '=') [s | T_Literal _ s <- parts] -> False
+        T_NormalWord _ (T_Literal _ (c : _) : _) | c `notElem` "-+" -> False
+        T_NormalWord {} -> maybe True (\s -> take 1 s `elem` ["-", "+"] && 'f' `elem` s) (getLiteralString arg)
+        _ -> False
     fromOutside name =
         (take 1 name `elem` ["_", ".", "+"] && any isAlpha (take 1 $ drop 1 name) || "::" `isInfixOf` name)
             && '/' `notElem` name && not (Set.member name defined)
+
+-- zsh: nothing in the file can take EXTENDED_GLOB or globbing away from the
+-- shell that it runs in without zshOptionsInCommands reading it. The file has
+-- no emulate in any form, its setopt, unsetopt and set commands say in plain
+-- words what they change, none of them is for GLOB, the option isn't named
+-- (a file that turns it on is asked about before this), nothing can assign
+-- to the options table, nothing is disabled, and the #! line is zsh's,
+-- without an emulation or NO_GLOB.
+prop_zshKeepsSessionGlob1 = all (zshKeepsSessionGlob . zshOptionsTest) [
+    "setopt localoptions nullglob; set -- a b; print -l *(N)", "f() { set -e; unsetopt beep; }",
+    "(( $+options[kshglob] )) && setopt KSH_GLOB"]
+prop_zshKeepsSessionGlob2 = not $ any (zshKeepsSessionGlob . zshOptionsTest) [
+    "noglob unsetopt extendedglob", "unsetopt -m 'extended*'", "unsetopt $option", "emulate -L $mode",
+    "noglob emulate -L zsh", "setopt localoptions noglob", "set -F", "set -o noglob", "unsetopt glob",
+    "disable -p '#'", "options[extendedglob]=off", "read -r 'options[glob]' <<< off", "emulate zsh -c 'true'"]
+prop_zshKeepsSessionGlob3 = not $ any (zshKeepsSessionGlob . makeParameters . defaultSpec . pScript) [
+    "#!/bin/zsh --emulate sh\ntrue", "#!/usr/bin/env -S zsh --emulate=ksh\ntrue", "#!/bin/sh\ntrue",
+    "#!/bin/zsh -F\ntrue", "#!/bin/zsh --no-glob\ntrue"]
+prop_zshKeepsSessionGlob4 = all (zshKeepsSessionGlob . makeParameters . defaultSpec . pScript) [
+    "#!/bin/zsh -f\ntrue", "#!/usr/bin/env zsh\ntrue"]
+zshKeepsSessionGlob :: Parameters -> Bool
+zshKeepsSessionGlob params =
+    not (any emulates tokens)
+        && zshOptionCommandsArePlain tokens
+        && not (zshMentionsOption ["extendedglob"] tokens)
+        && not (any turnsGlobOff tokens)
+        && not (zshMayAssign ["options"] tokens)
+        && not (any (isJust . zshRunning ["disable"]) tokens)
+        && plainShebang
+  where
+    tokens = Map.elems (idMap params)
+    emulates t = case t of
+        T_NormalWord {} -> getLiteralString t == Just "emulate"
+        _ -> False
+    turnsGlobOff t = case zshRunning ["setopt", "unsetopt", "set"] t of
+        Just (_, args) -> any (maybe False globWord . getLiteralString) args
+        Nothing -> False
+    -- glob, noglob and no_glob, -F, and -f, which is NO_GLOB with sh's letters
+    globWord s =
+        let name = map toLower $ filter (/= '_') s
+        in name `elem` ["glob", "noglob"]
+            || take 1 s `elem` ["-", "+"] && (any (`elem` "fF") s || "glob" `isSuffixOf` name)
+    plainShebang = case zshShebangWords (rootNode params) of
+        shell : args -> shellForExecutable (basename shell) == Just Zsh
+            && not (any (\s -> "--emulate" `isPrefixOf` s || shebangGlobOff s) args)
+        [] -> False
+    -- -F, --no-glob and -o noglob. Here -f is NO_RCS.
+    shebangGlobOff s = map toLower (filter (`notElem` "_-") s) `elem` ["glob", "noglob"]
+        || take 1 s `elem` ["-", "+"] && take 2 s /= "--" && 'F' `elem` s
+
+-- The interpreter of the #! line and its arguments, after env
+zshShebangWords :: Token -> [String]
+zshShebangWords root = case root of
+    T_Annotation _ _ inner -> zshShebangWords inner
+    T_Script _ (T_Literal _ shebang) _ -> case words shebang of
+        env : args | basename env == "env" -> dropWhile (`elem` ["-S", "--split-string="]) args
+        args -> args
+    _ -> []
 
 -- zsh: does the script turn on an option that makes unquoted expansions act
 -- like in sh or ksh, as in `setopt shwordsplit` or `emulate sh`?
@@ -1979,16 +2258,20 @@ zshReadOptions = readOptions []
                 readCluster ('u':acc) (dropWhile isDigit more) rest
             (c:more) | c `elem` "du" ->
                 if null more then readOptions (c:acc) (drop 1 rest) else readOptions (c:acc) rest
+            -- -t and -k take a number: the rest of their word when that starts
+            -- with a digit, else the next word when that does, and then zsh
+            -- drops the letters behind them (read -tr 5 has no -r). A word
+            -- that isn't written out after them is taken for the number.
             (c:more) | c `elem` "tk" ->
-                let digits = takeWhile (\x -> isDigit x || x == '.') more
-                in if not (null digits)
-                    then readCluster (c:acc) (drop (length digits) more) rest
-                    else if null more && startsWithDigit rest
-                        then readOptions (c:acc) (drop 1 rest)
-                        else readCluster (c:acc) more rest
+                case more of
+                    d:_ | isDigit d -> readOptions (c:acc) rest
+                    _ | startsWithDigit rest || unknown rest -> readOptions (c:acc) (drop 1 rest)
+                    _ -> readCluster (c:acc) more rest
             (c:more) -> readCluster (c:acc) more rest
     startsWithDigit (t:_) = maybe False (\s -> take 1 s /= "" && isDigit (head s)) (literal t)
     startsWithDigit [] = False
+    unknown (t:_) = isNothing (literal t)
+    unknown [] = False
 
 zshCommandAssignments base id prefix name args =
     case name of

@@ -24,8 +24,8 @@ module ShellCheck.Interface
     , CheckSpec(csFilename, csScript, csCheckSourced, csIncludedWarnings, csExcludedWarnings, csShellTypeOverride, csMinSeverity, csIgnoreRC, csExtendedAnalysis, csOptionalChecks)
     , CheckResult(crFilename, crComments)
     , ParseSpec(psFilename, psScript, psCheckSourced, psIgnoreRC, psShellTypeOverride)
-    , ParseResult(prComments, prTokenPositions, prRoot)
-    , AnalysisSpec(asScript, asFilename, asShellType, asFallbackShell, asExecutionMode, asCheckSourced, asTokenPositions, asExtendedAnalysis, asOptionalChecks)
+    , ParseResult(prComments, prTokenPositions, prRoot, prZshOtherFunctionNames)
+    , AnalysisSpec(asScript, asFilename, asShellType, asFallbackShell, asExecutionMode, asCheckSourced, asTokenPositions, asExtendedAnalysis, asOptionalChecks, asZshOtherFunctionNames)
     , AnalysisResult(arComments)
     , FormatterOptions(foColorOption, foWikiLinkCount)
     , Shell(Ksh, Sh, Bash, Dash, BusyboxSh, Zsh)
@@ -159,14 +159,18 @@ data ParseSpec = ParseSpec {
 data ParseResult = ParseResult {
     prComments :: [PositionedComment],
     prTokenPositions :: Map.Map Id (Position, Position),
-    prRoot :: Maybe Token
+    prRoot :: Maybe Token,
+    -- zsh: the names after the first one of the function definitions with
+    -- several names, as in `function mkcd takedir { ..; }`
+    prZshOtherFunctionNames :: [String]
 } deriving (Show, Eq)
 
 newParseResult :: ParseResult
 newParseResult = ParseResult {
     prComments = [],
     prTokenPositions = Map.empty,
-    prRoot = Nothing
+    prRoot = Nothing,
+    prZshOtherFunctionNames = []
 }
 
 -- Analyzer input and output
@@ -174,6 +178,8 @@ data AnalysisSpec = AnalysisSpec {
     asScript :: Token,
     -- The name of the checked file as given, or "" if it isn't known
     asFilename :: String,
+    -- zsh: the names that the parser kept apart, see prZshOtherFunctionNames
+    asZshOtherFunctionNames :: [String],
     asShellType :: Maybe Shell,
     asFallbackShell :: Maybe Shell,
     asExecutionMode :: ExecutionMode,
@@ -186,6 +192,7 @@ data AnalysisSpec = AnalysisSpec {
 newAnalysisSpec token = AnalysisSpec {
     asScript = token,
     asFilename = "",
+    asZshOtherFunctionNames = [],
     asShellType = Nothing,
     asFallbackShell = Nothing,
     asExecutionMode = Executed,
