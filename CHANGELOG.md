@@ -1,5 +1,16 @@
 ## Unreleased
 
+### Changed
+- Built on ShellCheck v0.12.0 (`434aefb`) instead of `29055e4`. Since then,
+  ShellCheck gives SC2337 for `grep -q`, `-m` or `-L` in a pipeline under
+  pipefail only when the exit code matters (errexit, or the pipeline is a
+  condition), with a new message, and parses `[ '!' = "$x" ]` as a comparison.
+  For zsh, SC2337 asks zsherlock's own reading of the options in effect there
+- With every optional check on, the bash/sh output matches ShellCheck v0.12.0
+  on 9,218 of 9,221 files; the other 3 list zsh among the supported shells in
+  SC1008. About 40% less wall time than ShellCheck v0.12.0 on the fixed sample
+  of 1,500 bash/sh scripts, using the median of three runs
+
 ### Fixed
 - zsh: `$(echo $x)` that is a whole word in a list of words (the arguments of a
   command, an array, `for` or `select`) no longer gets SC2116 when `$x` is a
@@ -37,6 +48,25 @@
 - zsh: `_message` text that says "$NAME env var" or "environment variable
   $NAME", like `_message 'uses $REVIEW_BASE env var'`, names an environment
   variable for the user, not an expansion (SC2016)
+
+- zsh: a global that an autoload-style file (one that ends by calling the
+  function of its own name with `"$@"`) declares with `typeset -g` is no longer
+  reported as unused (SC2034), since the files that read it are elsewhere. A
+  file that unsets the name or runs `eval`, and a declaration in a subshell or
+  an anonymous function, still get it
+- zsh: `read -c` and `read -l` (also `-Ac`, `-cn` and `-ln`) take the words or
+  the line being completed, which `-r` doesn't change, and no longer get
+  SC2162. `read -z` still does, and so does a read whose options come from an
+  expansion that zsherlock can't resolve
+- zsh: `ret` in a vcs_info hook function (`+vi-*`) is read back by vcs_info and
+  no longer gets SC2034, unless the hook unsets it or the file calls the hook
+  itself
+- zsh: in a file that turns on `shwordsplit` or `globsubst`, an unquoted whole
+  array `$list` gets SC2068 with `"${list[@]}"` instead of SC2086, whose
+  `"$list"` would join its elements
+- zsh: a name with an underscore in front, like `_LABEL`, is no longer taken
+  for a misspelling of `LABEL`, so SC2034 counts `LABEL` as a global for other
+  files again
 
 ## zsherlock v0.4.0
 zsherlock as a GitHub Action and as a pre-commit hook, with signed build

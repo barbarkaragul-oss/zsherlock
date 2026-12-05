@@ -7,7 +7,7 @@ project. Please report problems here, not upstream.
 ShellCheck refuses zsh scripts with SC1071. zsherlock checks them with zsh's own rules.
 zsherlock aims to preserve ShellCheck's behavior for bash, sh, dash and ksh. On 9,221
 bash/sh test scripts, with every optional check on, its output matched ShellCheck
-`29055e4` on 9,218 files. The other 3 list zsh among the supported shells in SC1008.
+v0.12.0 on 9,218 files. The other 3 list zsh among the supported shells in SC1008.
 
 ## What it checks
 
@@ -61,7 +61,7 @@ source folder:
 
     cabal install exe:zsherlock
 
-The Haskell package and library keep ShellCheck's name, so cabal shows `ShellCheck-0.11.0`.
+The Haskell package and library keep ShellCheck's name, so cabal shows `ShellCheck-0.12.0`.
 
 ## Use
 
@@ -161,11 +161,11 @@ bash/sh files. `zsh-eval/run.sh` reproduces the parse, output and speed figures,
 |---|---|
 | zsh files that fail to parse | 1 of 2,168, and it is a README, not a script |
 | zsh's own tests, cut into chunks the way zsh's test runner does | of the 2,876 chunks zsh 5.9 accepts, 2,864 get no syntax error |
-| bash/sh output with every optional check on, compared with ShellCheck `29055e4` | identical on 9,218 of 9,221 files; the other 3 only list zsh among the supported shells in SC1008 |
+| bash/sh output with every optional check on, compared with ShellCheck v0.12.0 | identical on 9,218 of 9,221 files; the other 3 only list zsh among the supported shells in SC1008 |
 | false alarms among random zsh warnings of v0.2.1 | 33% (main corpus), 47% (the other projects), 32.5% and 37.5% (34 new projects, by each of the two reviewers) |
 | false alarms among those of them that are still given | 4.5%, 11.1%, 3.9% and 6.2%; the rules were written from these corpora, so the share on projects that nobody has read is higher and will be measured for v1.0 |
-| wall time on a fixed sample of 1,500 bash/sh files, side by side with ShellCheck `29055e4` | 42% less, the median of three runs |
-| peak memory on the heaviest zsh files, zinit.zsh and p10k.zsh | 218 MB and 452 MB |
+| wall time on a fixed sample of 1,500 bash/sh files, side by side with ShellCheck v0.12.0 | 40% less, the median of three runs |
+| peak memory on the heaviest zsh files, zinit.zsh and p10k.zsh | 197 MB and 447 MB |
 
 The false-alarm figures come from labelling random samples by hand, not from the command.
 Two reviewers labelled each sample without seeing each other's labels (Claude and Codex, both
@@ -174,8 +174,9 @@ source. The rules were written by looking at these corpora. For a fair measure,
 [79 more projects](zsh-eval/independent/README.md) were chosen by a fixed rule without reading
 them, at fixed commits, and split into two halves. Half A (34 projects with zsh files) was
 labelled by both reviewers, for v0.2.1 and for the first rules, which were frozen before anyone
-had read it (26.0% and 32.6% false), and only then used for more rules. Half B stays closed
-until v1.0.
+had read it (26.0% and 32.6% false), and only then used for more rules. Half B was opened for
+v0.4.0: 17.0% false. Each fresh set after it is chosen by the same rule from projects that
+nobody has read, and v1.0 waits for one under 10%.
 
 ### On adios-404's corpus
 
