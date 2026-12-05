@@ -455,6 +455,10 @@ prop_checkGrepSendsPipefailZshSavedStatus = verify checkGrepSendsPipefail
     "#!/bin/zsh\nsetopt pipefail\nproducer | grep -m 1 pattern\nstatus=$?\nexit \"$status\""
 prop_checkGrepSendsPipefailZshDiscardedStatus = verifyNot checkGrepSendsPipefail
     "#!/bin/zsh\nsetopt pipefail\nproducer | grep -m 1 pattern\nstatus=0\nexit \"$status\""
+prop_checkGrepSendsPipefailZshLocalSavedStatus = verify checkGrepSendsPipefail
+    "#!/bin/zsh\nf() {\n  setopt localoptions pipefail\n  producer | grep -m 1 pattern\n  local -i rc=$?\n  return rc\n}"
+prop_checkGrepSendsPipefailZshLocalOtherValue = verifyNot checkGrepSendsPipefail
+    "#!/bin/zsh\nf() {\n  setopt localoptions pipefail\n  producer | grep -m 1 pattern\n  local rc=0\n  return rc\n}"
 prop_checkGrepSendsPipefailBashSavedStatus = verifyNot checkGrepSendsPipefail
     "#!/bin/bash\nset -o pipefail\nproducer | grep -m 1 pattern\nstatus=$?\nexit \"$status\""
 
@@ -492,9 +496,12 @@ checkGrepSendsPipefailImpl cmd = do
         command <- zshDirectSimpleCommand next
         return $ case command of
             T_SimpleCommand _ bindings [] -> any capturesStatus bindings
-            T_SimpleCommand _ [] [name, status] ->
-                getLiteralString name `elem` [Just "return", Just "exit"] && isStatus status
+            T_SimpleCommand _ [] [name, status] |
+                getLiteralString name `elem` [Just "return", Just "exit"] -> isStatus status
+            T_SimpleCommand _ [] (name:rest) ->
+                getLiteralString name `elem` map Just declarations && any capturesStatus rest
             _ -> False
+    declarations = ["local", "typeset", "declare", "integer", "float", "readonly", "export", "private"]
     capturesStatus (T_Assignment _ Assign _ [] value) = isStatus value
     capturesStatus _ = False
     isStatus value = case getWordParts value of
