@@ -3706,6 +3706,16 @@ prop_checkQuotesInLiteralsZshWordsAsData = all (verifyTree checkQuotesInLiterals
     "#!/bin/zsh\ncmd=\"test -f 'a b'\"\nt=${$(${(z)cmd}):Q}"]
 prop_checkQuotesInLiteralsZshNestedUnquote = verifyNotTree checkQuotesInLiterals
     "#!/bin/zsh\ncmd=\"stat -c '%Z'\"\napp ${(@Q)${(z)cmd}}"
+prop_checkQuotesInLiteralsZshStatOutputBoundaries = all (verifyCodesTree checkQuotesInLiterals [2089,2090] . script)
+    [ "t=${unset_value:-$(${(z)cmd} file):Q}"
+    , "t=${$(${(z)cmd} file):-fallback:Q}"
+    , "t=${$(${(z)cmd} file; print done):Q}"
+    , "t=${$(${(z)cmd} file | cat):Q}"
+    , "t=${$(print -r -- \"$(${(z)cmd} file)\"):Q}"
+    ]
+  where script body = "#!/bin/zsh\ncmd=\"stat -c '%Z'\"\n" ++ body
+prop_checkQuotesInLiteralsZshStatDirectModifier = verifyNotTree checkQuotesInLiterals
+    "#!/bin/zsh\ncmd=\"/usr/bin/stat -f '%c'\"\nt=\"${$(${(z)cmd} file):Q}\""
 checkQuotesInLiterals params t =
     doVariableFlowAnalysis readF writeF Map.empty (variableFlow params)
   where
@@ -3768,24 +3778,20 @@ checkQuotesInLiterals params t =
             && S.notMember "stat" (definedNames params) && "stat" `notElem` zshOtherFunctionNames params
         word@(T_NormalWord _ [_]) : T_SimpleCommand _ [] [command, _] : rest <-
                 return $ NE.tail $ getPath parents t
-        let (inside, outside) = break isDollarExpansion $ takeWhile (not . isFunctionOrScript) rest
-        guard $ all isPlainLink inside
-        T_DollarExpansion _ [_] : above <- return outside
-        return $ getId word == getId command && any unquotesOutput (take 3 above)
-    isDollarExpansion T_DollarExpansion {} = True
-    isDollarExpansion _ = False
-    isFunctionOrScript x = case x of
-        T_Function {} -> True
-        T_Script {} -> True
-        _ -> False
+        -- Unwrap the single command, then match its output as the sole
+        -- operand of :Q. A colon is a separate token in a braced body.
+        output@(T_DollarExpansion _ [_]) : T_NormalWord _ (operand:modifier) :
+            T_DollarBraced _ True _ : _ <- return $ dropWhile isPlainLink rest
+        return $ getId word == getId command && getId operand == getId output
+            && (concat <$> mapM modifierPart modifier) == Just ":Q"
     isPlainLink x = case x of
         T_Redirecting _ [] _ -> True
         T_Pipeline _ [] [_] -> True
         T_Annotation {} -> True
         _ -> False
-    unquotesOutput x = case x of
-        T_DollarBraced _ True body -> ":Q" `isSuffixOf` concat (oversimplify body)
-        _ -> False
+    modifierPart (T_Literal _ text) = Just text
+    modifierPart (T_ParamSubSpecialChar _ text) = Just text
+    modifierPart _ = Nothing
 
     readF _ expr name = do
         assignment <- getQuotes name
@@ -4325,6 +4331,18 @@ prop_checkUnusedZshNameTableLaterBinding = verifyCodesTree checkUnusedAssignment
     "#!/bin/zsh\nf() {\nlocal -a unused=(x)\nlocal s\nfor s in $table; do print -r -- ${(P)${s##*:}}; done\nlocal -a table=('a:First:unused')\n}\nf"
 prop_checkUnusedZshNameTableUnset = verifyCodesTree checkUnusedAssignments [2034]
     "#!/bin/zsh\nf() {\nlocal -a unused=(x) table=('a:First:unused')\nlocal s\nunset table\nfor s in $table; do print -r -- ${(P)${s##*:}}; done\n}\nf"
+prop_checkUnusedZshNameTableDeclaredTemp = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nf() {\nlocal -a one_opts=(x) table=('a:First:one_opts')\nfor s in \"${table[@]}\"; do\nlocal n=\"${s##*:}\"\nprint -r -- \"${(P)n}\"\nn=HOME\ndone\n}\nf"
+prop_checkUnusedZshNameTableTempRebound = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nf() {\nlocal -a unused=(x) table=('a:First:unused')\nfor s in \"${table[@]}\"; do\nlocal n=\"${s##*:}\"\nprint -r -- \"${n::=HOME}\" \"${(P)n}\"\ndone\n}\nf"
+prop_checkUnusedZshNameTableTempAttributes = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nf() {\nlocal -a UnusedOpts=(x) table=('a:First:UnusedOpts')\nlocal -l n\nfor s in \"${table[@]}\"; do\nlocal n=\"${s##*:}\"\nprint -r -- \"${(P)n}\"\ndone\n}\nf"
+prop_checkUnusedZshNameTableShadowedDeclaration = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nalias typeset=:\nf() {\nlocal -a unused=(x) table=('a:First:unused')\nfor s in \"${table[@]}\"; do\ntypeset n=\"${s##*:}\"\nprint -r -- \"${(P)n}\"\ndone\n}\nf"
+prop_checkUnusedZshNameTableQuotedJoin = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nf() {\nlocal -a unused=(x) used=(y) table=('a:First:unused' 'b:Second:used')\nfor s in \"$table\"; do print -r -- \"${used[@]}\" \"${(P)${s##*:}}\"; done\n}\nf"
+prop_checkUnusedZshNameTableOpaqueWrite = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nf() {\nlocal -a unused=(x) table=('a:First:unused')\nbuiltin eval 'table=(a:Other:HOME)'\nfor s in \"${table[@]}\"; do print -r -- \"${(P)${s##*:}}\"; done\n}\nf"
 prop_checkUnusedZshQualifierCode = all (verifyNotTree checkUnusedAssignments) [
     "#!/bin/zsh\nf() {\nlocal want=x\nprint -r -- *(Ne['_is $want'])\n}\nf",
     "#!/bin/zsh\nf() {\nlocal want=x\nprint -r -- $1/*(@Ne:'_is ${REPLY:P} $want':)\n}\nf"]
@@ -4596,8 +4614,8 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
     tableScope = zshCodeScope params
     tablePosition node = fst <$> Map.lookup (getId node) (tokenPositions params)
     tableWrites = Map.fromListWith (++)
-        [ ((tableScope binding, name), [binding])
-        | Assignment (_, binding, name, value) <- flow, writesValue value ]
+        [ ((tableScope binding, name), [(base, binding, value)])
+        | Assignment (base, binding, name, value) <- flow ]
     writesValue (DataString SourceDeclaration) = False
     writesValue (DataArray SourceDeclaration) = False
     writesValue (DataString SourceChecked) = False
@@ -4607,16 +4625,20 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
         row <- indirectRow expr body
         loop@(T_ForIn _ [index] [input] _) <- find isFor (tablePath expr)
         guard $ row == index && tableScope loop == tableScope expr
-        guard $ all ((== getId loop) . getId) $ writesOf loop row
-        [T_DollarBraced _ _ array] <- return $ getWordParts input
+        guard $ all ((== getId loop) . getId) (writesOf loop row)
+            && not (any altersScalar (sitesOf loop row))
+        (quoted, array) <- tableOperand input
         (name, suffix) <- span isVariableChar <$> getLiteralString array
         guard $ isVariableName name &&
-            (suffix == "[@]" || null suffix && isNativeZsh params && not (zshMayChangeExpansionAt params loop))
+            (suffix == "[@]" || null suffix && not quoted && isNativeZsh params
+                && not (zshMayChangeExpansionAt params loop))
         [binding@(T_Assignment _ Assign _ [] (T_Array _ entries))] <- return $ writesOf loop name
         at <- tablePosition loop
         before <- tablePosition binding
+        readAt <- tablePosition expr
         guard $ before < at && tableVisible binding loop
             && name `S.notMember` associativeTables && all (not . possiblyUnset) [name, row]
+            && not (opaqueWriteBefore loop before readAt)
         return (getId binding, (tableScope loop, at, entries))
     tableRead _ = Nothing
     associativeTables = S.fromList $ getAssociativeArrays t
@@ -4625,7 +4647,30 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
     dynamicUnset = any (maybe True (\arg -> "-" `isPrefixOf` arg && 'm' `elem` arg)) tableUnsets
     unsetTableNames = S.fromList (catMaybes tableUnsets)
     possiblyUnset name = dynamicUnset || S.member name unsetTableNames
-    writesOf node name = Map.findWithDefault [] (tableScope node, name) tableWrites
+    writesOf node name = [binding | (_, binding, value) <- sitesOf node name, writesValue value]
+    sitesOf node name = Map.findWithDefault [] (tableScope node, name) tableWrites
+    tableOperand (T_NormalWord _ [T_DollarBraced _ _ value]) = Just (False, value)
+    tableOperand (T_NormalWord _ [T_DoubleQuoted _ [T_DollarBraced _ _ value]]) = Just (True, value)
+    tableOperand _ = Nothing
+
+    -- eval and source can change local bindings without a visible assignment.
+    opaqueWrites = Map.fromListWith S.union
+        [ (tableScope node, S.singleton pos)
+        | node <- tokens, opaqueTableCommand node, Just pos <- [tablePosition node] ]
+    opaqueTableCommand T_SourceCommand {} = True
+    opaqueTableCommand node = isJust $ zshRunning ["eval", "source", "."] node
+    opaqueWriteBefore node start end = fromMaybe False $ do
+        positions <- Map.lookup (tableScope node) opaqueWrites
+        next <- S.lookupGT start positions
+        return $ next < end
+
+    -- An unflagged declaration can retain attributes from an earlier one.
+    altersScalar (base@T_SimpleCommand {}, _, _) = case getCommandName base of
+        Just name | name `elem` ["readonly", "integer", "float"] -> True
+        Just name | name `elem` ["local", "typeset", "private", "declare"] ->
+            any (not . null . snd) (getAllFlags base)
+        _ -> False
+    altersScalar _ = False
     tablePath = NE.toList . getPath (parentMap params)
     isFor T_ForIn {} = True
     isFor _ = False
@@ -4650,16 +4695,24 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
             guard $ isVariableName temp
             statement <- find isTableStatement $ tablePath expr
             earlier <- Map.lookup (getId statement) (zshPriorStatements params)
-            (target, value) <- singleAssignment earlier
-            guard $ target == temp
+            binding@(T_Assignment _ Assign target [] value) <- singleAssignment earlier
+            guard $ target == temp && not (possiblyUnset temp)
+                && all (keepsTemporary statement binding) (sitesOf expr temp)
             [part] <- return $ getWordParts value
             finalFieldOf part
-    -- name=value, or local/typeset/private/declare with that one assignment
+    keepsTemporary statement binding site@(_, other, datum) =
+        getId other == getId binding
+        || not (altersScalar site)
+            && (not (writesValue datum) || not (isParentOf (parentMap params) statement other))
+    -- name=value, or an unshadowed declaration with one unflagged operand.
     singleAssignment statement = case statement of
-        T_Pipeline _ [] [T_Redirecting _ [] (T_SimpleCommand _ [T_Assignment _ Assign target [] value] [])] ->
-            Just (target, value)
-        T_Pipeline _ [] [T_Redirecting _ [] cmd@(T_SimpleCommand _ [] [_, T_Assignment _ Assign target [] value])]
-            | getCommandName cmd `elem` map Just ["local", "typeset", "private", "declare"] -> Just (target, value)
+        T_Pipeline _ [] [T_Redirecting _ [] (T_SimpleCommand _ [binding@T_Assignment {}] [])] ->
+            Just binding
+        T_Pipeline _ [] [T_Redirecting _ [] (T_SimpleCommand _ [] [command, binding@T_Assignment {}])]
+            | Just name <- getLiteralString command
+            , name `elem` ["local", "typeset", "private", "declare"]
+            , name `S.notMember` definedNames params
+            , name `notElem` zshOtherFunctionNames params -> Just binding
         _ -> Nothing
     finalFieldOf (T_DollarBraced _ True body) = do
         (row, "##*:") <- span isVariableChar <$> getLiteralString body
