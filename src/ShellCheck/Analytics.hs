@@ -3846,6 +3846,10 @@ prop_checkUnusedZshPromptPieceIf = verifyNotTree checkUnusedAssignments
     "#!/bin/zsh\nsetopt promptsubst\np=x\nif true; then left='[${p}]'; else left='${p} >'; fi\nPROMPT=\"$left \""
 prop_checkUnusedZshPromptPieceEcho = verifyTree checkUnusedAssignments
     "#!/bin/zsh\nsmiley=x\nmain='${smiley} >'\necho \"$main\""
+prop_checkUnusedZshPromptPieceWidth = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nleft='${smiley} >'\nPROMPT=$(printf '%*s\\r%s' \"(( $COLUMNS ))\" \"$right\" \"$left\")"
+prop_checkUnusedZshPromptPieceFar = verifyNotTree checkUnusedAssignments $
+    "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='${smiley} >'\n" ++ concat (replicate 20 ": x\n") ++ "PROMPT=\"$main\""
 prop_checkUnusedZshPromptPieceTwice = verifyNotTree checkUnusedAssignments
     "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='${smiley} >'\nprint -r -- \"$main\"\nPS1=\"$main\""
 prop_checkUnusedZshPromptPiecePrecmd = verifyNotTree checkUnusedAssignments
@@ -4648,7 +4652,7 @@ zshDeferredReads params root directReads =
         guard $ promptCanSubstitute && not (mayUnsetAny || S.member slot unsetPromptSlots)
         guard $ all straightPromptNode $ takeWhile (not . promptScope) $
             NE.tail $ getPath (parentMap params) assignment
-        let earlier = take 12 (zshPriorCommands params assignment)
+        let earlier = zshPriorCommands params assignment
         let copied = S.fromList (copiedParameters value)
         piece <- S.toList $ S.intersection copied (S.unions $ map definitePieces earlier)
         guard $ not (S.member piece unsetPieces)
@@ -4737,6 +4741,8 @@ zshDeferredReads params root directReads =
         _ -> []
     copiesStrings _ ('%':'s':rest) = copiesStrings True rest
     copiesStrings seen ('%':'%':rest) = copiesStrings seen rest
+    -- a width or flags only pad the string, as in %*s or %-20s
+    copiesStrings _ ('%':rest) | (_, 's':more) <- span (`elem` "-*0123456789") rest = copiesStrings True more
     copiesStrings _ ('%':_) = False
     copiesStrings _ ('\\':'c':_) = False
     copiesStrings seen (_:rest) = copiesStrings seen rest
