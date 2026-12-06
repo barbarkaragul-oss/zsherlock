@@ -919,6 +919,8 @@ prop_checkSshCmdStr1 = verify checkSshCommandString "ssh host \"echo $PS1\""
 prop_checkSshCmdStr2 = verifyNot checkSshCommandString "ssh host \"ls foo\""
 prop_checkSshCmdStr3 = verifyNot checkSshCommandString "ssh \"$host\""
 prop_checkSshCmdStr4 = verifyNot checkSshCommandString "ssh -i key \"$host\""
+prop_checkSshCmdStrZshQuoted = verifyNot checkSshCommandString "#!/bin/zsh\nssh host cmd \"${(q)@}\""
+prop_checkSshCmdStrZshMixed = verify checkSshCommandString "#!/bin/zsh\nssh host \"cmd $x ${(q)y}\""
 checkSshCommandString = CommandCheck (Basename "ssh") (f . arguments)
   where
     isOption x = "-" `isPrefixOf` (concat $ oversimplify x)
@@ -927,10 +929,16 @@ checkSshCommandString = CommandCheck (Basename "ssh") (f . arguments)
             ([], hostport:r@(_:_)) -> checkArg $ last r
             _ -> return ()
     checkArg (T_NormalWord _ [T_DoubleQuoted id parts]) =
-        forM_ (find (not . isConstant) parts) $
+        forM_ (find (\x -> not (isConstant x) && not (isZshShellQuoted x)) parts) $
             \x -> info (getId x) 2029
                 "Note that, unescaped, this expands on the client side."
     checkArg _ = return ()
+    -- zsh's (q) flags quote each word for the remote shell, as in "${(q)@}"
+    isZshShellQuoted x = case x of
+        T_DollarBraced _ _ l -> case concat $ oversimplify l of
+            '(':flags -> 'q' `elem` zshFlagLetters flags
+            _ -> False
+        _ -> False
 
 
 prop_checkPrintfVar1 = verify checkPrintfVar "printf \"Lol: $s\""

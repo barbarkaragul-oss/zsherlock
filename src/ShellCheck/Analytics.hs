@@ -3698,6 +3698,8 @@ prop_checkQuotesInLiterals9 = verifyNotTree checkQuotesInLiterals "param=\"/foo/
 prop_checkQuotesInLiteralsZsh1 = verifyTree checkQuotesInLiterals "#!/bin/zsh\nopen='start \"\"'; ${=open} foo"
 prop_checkQuotesInLiteralsZsh2 = verifyNotTree checkQuotesInLiterals "#!/bin/zsh\nexpr='{ print \"$1\" }'; awk $expr; foo ${(q)expr}"
 prop_checkQuotesInLiteralsZsh3 = verifyTree checkQuotesInLiterals "#!/bin/zsh\nsetopt sh_word_split\nopen='start \"\"'; $open foo"
+prop_checkQuotesInLiteralsZshWords = verifyNotTree checkQuotesInLiterals "#!/bin/zsh\ncmd=\"stat -c '%Z'\"\nt=${$(${(z)cmd} file):Q}"
+prop_checkQuotesInLiteralsZshSplitOnly = verifyTree checkQuotesInLiterals "#!/bin/zsh\ncmd=\"stat -c '%Z'\"\n${=cmd} file"
 checkQuotesInLiterals params t =
     doVariableFlowAnalysis readF writeF Map.empty (variableFlow params)
   where
@@ -3740,6 +3742,14 @@ checkQuotesInLiterals params t =
             T_DollarBraced _ _ l -> not . hasZshSplittingFlag . concat $ oversimplify l
             _ -> True
 
+    -- zsh's (z) flag splits the value as shell code, at its quotes too
+    isZshWordParsed t = shellType params == Zsh &&
+        case t of
+            T_DollarBraced _ _ l -> case concat $ oversimplify l of
+                '(':flags -> 'z' `elem` zshFlagLetters flags
+                _ -> False
+            _ -> False
+
     readF _ expr name = do
         assignment <- getQuotes name
         return $ case assignment of
@@ -3748,6 +3758,7 @@ checkQuotesInLiterals params t =
               && not (isQuoteFree (shellType params) parents expr)
               && not (squashesQuotes expr)
               && not (isUnsplitInZsh expr)
+              && not (isZshWordParsed expr)
               -> [
                   makeComment WarningC j 2089 $
                       "Quotes/backslashes will be treated literally. " ++ suggestion,
@@ -4263,6 +4274,16 @@ prop_checkUnusedZshUnresolvedHelper = verifyCodesTree checkUnusedAssignments [20
     "#!/bin/zsh\nf() { local ZSHZ_LOCK_TIMEOUT=30; zshz_exec; }; f"
 prop_checkUnusedBashCalledHelper = verifyTree checkUnusedAssignments
     "#!/bin/bash\nf() { local ZSHZ_LOCK_TIMEOUT=30; _zshz_precmd; }; f"
+prop_checkUnusedZshNameTable = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nf() {\nlocal -a one_opts=(x)\nlocal -a table=('a:First:one_opts')\nlocal s n\nfor s in $table; do n=${s##*:}; print -r -- ${(P)n}; done\n}\nf"
+prop_checkUnusedZshNameTableWithoutP = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nf() {\nlocal -a one_opts=(x)\nlocal -a table=('a:First:one_opts')\nlocal s\nfor s in $table; do print -r -- ${s##*:}; done\n}\nf"
+prop_checkUnusedZshQualifierCode = all (verifyNotTree checkUnusedAssignments) [
+    "#!/bin/zsh\nf() {\nlocal want=x\nprint -r -- *(Ne['_is $want'])\n}\nf",
+    "#!/bin/zsh\nf() {\nlocal want=x\nprint -r -- $1/*(@Ne:'_is ${REPLY:P} $want':)\n}\nf"]
+prop_checkUnusedZshQualifierNotCode = all (verifyCodesTree checkUnusedAssignments [2034]) [
+    "#!/bin/zsh\nf() {\nlocal want=x\nprint -r -- note:'$want'\n}\nf",
+    "#!/bin/zsh\nf() {\nlocal want=x\nprint -r -- *(N)'$want'\n}\nf"]
 checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
   where
     flow = variableFlow params
@@ -4497,7 +4518,16 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
     takesNames arg = case arg of
         Just ('-':c:letters) -> c /= '-' && any (`elem` "ak") (c:letters)
         _ -> False
-    passedWords = S.fromList $ concatMap wordsIn tokens
+    passedWords = S.fromList $ concatMap wordsIn tokens ++ concatMap tableNames tokens
+    -- A table of entries like 'key:label:name_opts', picked apart with
+    -- ${entry##*:} before ${(P)...} reads the array it names.
+    tableNames x = case x of
+        T_Array _ elements -> [field | Just text <- map getLiteralString elements, ':' `elem` text,
+                                       field <- colonFields text, isVariableName field]
+        _ -> []
+    colonFields s = case break (== ':') s of
+        (a, _:rest) -> a : colonFields rest
+        (a, []) -> [a]
     wordsIn x = mapMaybe getLiteralString $ case x of
         T_SimpleCommand _ _ (cmd:args) | not $ isDeclarationOrOutput cmd -> args
         T_Array _ elements -> elements
@@ -4603,7 +4633,9 @@ zshDeferredReads params root directReads =
     -- code, what's printed right away is shown as it is, the specs of
     -- completion functions are read above, and the $name in code for awk and
     -- the like isn't the shell's.
-    readsAt t@(T_SingleQuoted _ s) = laterReads t s
+    readsAt t@(T_SingleQuoted _ s)
+        | isGlobQualifierCode t = zshDeferredParameterNames s
+        | otherwise = laterReads t s
     readsAt t@(T_DollarSingleQuoted _ s) = laterReads t s
     readsAt t@(T_DoubleQuoted _ parts)
         | any hasDollar parts = laterReads t $ concatMap literalPart parts
@@ -4628,6 +4660,28 @@ zshDeferredReads params root directReads =
         | S.member (scope assignment, name) integerNames =
             maybe [] arithmeticNames (getGlobOrLiteralString value)
     readsAt _ = []
+
+    -- The code of an e glob qualifier, as in *(Ne['_is $dir']) or
+    -- *(e:'test -d $dir':), runs when the glob is expanded.
+    isGlobQualifierCode t = case NE.tail $ getPath (parentMap params) t of
+        T_NormalWord _ parts : rest ->
+            let before = concat . concatMap oversimplify $ takeWhile (\p -> getId p /= getId t) parts
+                inExtglob = case rest of
+                    T_Extglob {} : _ -> True
+                    _ -> False
+            in qualifierLead inExtglob before
+        _ -> False
+    -- The text from the qualifier's ( up to the quote: flags, then e and
+    -- an optional delimiter.
+    qualifierLead inExtglob text =
+        let (lead, opened) = case break (== '(') (reverse text) of
+                (r, '(':_) -> (reverse r, True)
+                (r, _) -> (reverse r, inExtglob)
+            flags = case reverse lead of
+                d:r | not (isAlphaNum d) -> reverse r
+                _ -> lead
+        in opened && "e" `isSuffixOf` flags
+            && all (\c -> not (isSpace c) && c `notElem` "()'\"$\\") flags
 
     callsHelper action =
         case words action of
@@ -7047,6 +7101,8 @@ prop_checkRedirectedNowhereZsh1 = verifyNot checkRedirectedNowhere "#!/bin/zsh\n
 prop_checkRedirectedNowhereZsh2 = verify checkRedirectedNowhere "#!/bin/zsh\n> file"
 prop_checkRedirectedNowhereZsh3 = verify checkRedirectedNowhere "#!/bin/bash\n> file <<< text"
 prop_checkRedirectedNowhere2 = verify checkRedirectedNowhere "> file | grep foo"
+prop_checkRedirectedNowhereZshCopy = all (verifyNot checkRedirectedNowhere) ["#!/bin/zsh\nf() { >&1; }", "#!/bin/zsh\n>&2"]
+prop_checkRedirectedNowhereZshCopyEmulated = all (verify checkRedirectedNowhere) ["#!/bin/sh\n>&1", "#!/bin/zsh\nemulate sh\n>&1", "#!/bin/zsh\n2>&1", "#!/bin/zsh\n>&3"]
 prop_checkRedirectedNowhereZsh4 = verifyNot checkRedirectedNowhere "#!/bin/zsh\nx=$(< file | grep foo)"
 prop_checkRedirectedNowhereZsh5 = verify checkRedirectedNowhere "#!/bin/zsh\ngrep foo | < bar"
 prop_checkRedirectedNowhereZsh6 = verify checkRedirectedNowhere "#!/bin/zsh\n2> file | grep foo"
@@ -7064,6 +7120,8 @@ checkRedirectedNowhere params token =
             guard . not $ isInExpansion token
             -- zsh runs $NULLCMD for these, as in `>! file <<< text`
             guard . not $ shellType params == Zsh && hasInput single
+            -- native zsh runs $NULLCMD (cat) for a lone >&1 or >&2, copying stdin
+            guard . not $ isNativeZsh params && copiesStdin single
             return $ warn (getId redir) 2188 "This redirection doesn't have a command. Move to its command (or use 'true' as no-op)."
 
         T_Pipeline _ _ list -> forM_ (zip (True : repeat False) list) $ \(isFirst, x) -> sequence_ $ do
@@ -7076,6 +7134,9 @@ checkRedirectedNowhere params token =
   where
     hasInput (T_Redirecting _ redirs _) = any isInput redirs
     hasInput _ = False
+    copiesStdin (T_Redirecting _ [T_FdRedirect _ fd (T_IoDuplicate _ (T_GREATAND _) target)] _) =
+        fd `elem` ["", "1"] && target `elem` ["1", "2"]
+    copiesStdin _ = False
     isInput (T_FdRedirect _ _ op) =
         case op of
             T_IoFile _ (T_Less _) _ -> True
