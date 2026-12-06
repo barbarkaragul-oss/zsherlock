@@ -426,8 +426,8 @@ prop_checkGrepSendsPipefail2 = verify checkGrepSendsPipefail "set -o pipefail; c
 prop_checkGrepSendsPipefail3 = verify checkGrepSendsPipefail "set -o pipefail; cat file | grep -iq pattern"
 prop_checkGrepSendsPipefail4 = verify checkGrepSendsPipefail "set -o pipefail; cmd1 | cmd2 | grep -q pattern"
 prop_checkGrepSendsPipefail5 = verify checkGrepSendsPipefail "set -euo pipefail; cmd | grep -q foo"
-prop_checkGrepSendsPipefail6 = verify checkGrepSendsPipefail "set -o pipefail; cmd | grep -m 2 foo | cmd2"
-prop_checkGrepSendsPipefail7 = verify checkGrepSendsPipefail "set -o pipefail; cmd | grep -L foo | cmd2"
+prop_checkGrepSendsPipefail6 = verify checkGrepSendsPipefail "set -o pipefail; if cmd | grep -m 2 foo | cmd2; then true; fi"
+prop_checkGrepSendsPipefail7 = verify checkGrepSendsPipefail "set -e -o pipefail; cmd | grep -L foo | cmd2"
 
 prop_checkGrepSendsPipefailN1 = verifyNot checkGrepSendsPipefail "cat file | grep -q pattern"
 prop_checkGrepSendsPipefailN2 = verifyNot checkGrepSendsPipefail "set -o pipefail; grep -q pattern file"
@@ -439,6 +439,7 @@ prop_checkGrepSendsPipefailN7 = verifyNot checkGrepSendsPipefail "set -o pipefai
 prop_checkGrepSendsPipefailN8 = verifyNot checkGrepSendsPipefail "set -o pipefail; cmd1 | grep -eq pattern"
 prop_checkGrepSendsPipefailN9 = verifyNot checkGrepSendsPipefail "set -o pipefail; cmd1 | grep --regexp -q"
 prop_checkGrepSendsPipefailN10 = verifyNot checkGrepSendsPipefail "set -o pipefail; cmd1 | grep -- -q"
+prop_checkGrepSendsPipefailN11 = verifyNot checkGrepSendsPipefail "set -o pipefail; cmd | grep -m 2 foo | cmd2"
 -- zsh: pipefail set in a function that keeps its options local holds only there
 prop_checkGrepSendsPipefailZsh1 = verifyNot checkGrepSendsPipefail "#!/bin/zsh\nf() { setopt local_options pipe_fail; }\ncmd1 | grep -q pattern"
 prop_checkGrepSendsPipefailZsh2 = verify checkGrepSendsPipefail "#!/bin/zsh\nf() { setopt local_options pipe_fail; cmd1 | grep -q pattern; }"
@@ -449,6 +450,17 @@ prop_checkGrepSendsPipefailZshLeaked = verify checkGrepSendsPipefail "#!/bin/zsh
 prop_checkGrepSendsPipefailZshNested = verify checkGrepSendsPipefail "#!/bin/zsh\nf() { setopt localoptions; g() { setopt pipefail; }; }\nf; g\nproducer | grep -q pattern"
 prop_checkGrepSendsPipefailZshPosixBuiltin = verify checkGrepSendsPipefail "#!/bin/zsh\nsetopt posixbuiltins\ncommand setopt pipefail\nproducer | grep -q pattern"
 prop_checkGrepSendsPipefailZshExternalSetopt = verifyNot checkGrepSendsPipefail "#!/bin/zsh\ncommand setopt pipefail\nproducer | grep -q pattern"
+
+prop_checkGrepSendsPipefailZshSavedStatus = verify checkGrepSendsPipefail
+    "#!/bin/zsh\nsetopt pipefail\nproducer | grep -m 1 pattern\nstatus=$?\nexit \"$status\""
+prop_checkGrepSendsPipefailZshDiscardedStatus = verifyNot checkGrepSendsPipefail
+    "#!/bin/zsh\nsetopt pipefail\nproducer | grep -m 1 pattern\nstatus=0\nexit \"$status\""
+prop_checkGrepSendsPipefailZshLocalSavedStatus = verify checkGrepSendsPipefail
+    "#!/bin/zsh\nf() {\n  setopt localoptions pipefail\n  producer | grep -m 1 pattern\n  local -i rc=$?\n  return rc\n}"
+prop_checkGrepSendsPipefailZshLocalOtherValue = verifyNot checkGrepSendsPipefail
+    "#!/bin/zsh\nf() {\n  setopt localoptions pipefail\n  producer | grep -m 1 pattern\n  local rc=0\n  return rc\n}"
+prop_checkGrepSendsPipefailBashSavedStatus = verifyNot checkGrepSendsPipefail
+    "#!/bin/bash\nset -o pipefail\nproducer | grep -m 1 pattern\nstatus=$?\nexit \"$status\""
 
 checkGrepSendsPipefail = CommandCheck (Basename "grep") checkGrepSendsPipefailImpl
 
@@ -461,33 +473,55 @@ checkFgrepSendsPipefail = CommandCheck (Basename "fgrep") checkGrepSendsPipefail
 -- Catches occurrences of "grep -q" and variants, such as "-m" or "-L", inside of pipes under pipefail.
 checkGrepSendsPipefailImpl cmd = do
     pipefail <- asks (`hasPipefailAt` cmd)
+    errexit <- asks (`hasErrexitAt` cmd)
+    params <- ask
     astPath <- getPathM cmd
     sequence_ $ do
         guard pipefail
         opts <- map fst <$> parseGrepOpts (arguments cmd)
-        guard $ any isEarlyExitFlag opts
+        let isQuiet = any (`elem` quietFlags) opts
+        let isEarlyExit = isQuiet || any (`elem` earlyExitFlags) opts
+        guard $ isEarlyExit
         _simpleCmd:grepRedirectingCmd:parentNodes <- Just $ NE.toList astPath
-        T_Pipeline _ _ (_first:redirectingCmds) <- listToMaybe parentNodes
+        T_Pipeline pipelineId _ (_first:redirectingCmds) <- listToMaybe parentNodes
         guard $ any (\node -> getId node == getId grepRedirectingCmd) redirectingCmds
+        guard $ isQuiet || errexit || isCondition (grepRedirectingCmd NE.:| parentNodes)
+            || shellType params == Zsh && zshCapturesPipelineStatus params pipelineId
         return $ warn (getId cmd) 2337 warnMsg
   where
+    -- A standalone command immediately after the pipeline can use its
+    -- combined status even when the pipeline isn't syntactically a condition.
+    zshCapturesPipelineStatus params pipelineId = fromMaybe False $ do
+        next <- M.lookup pipelineId (zshNextStatements params)
+        command <- zshDirectSimpleCommand next
+        return $ case command of
+            T_SimpleCommand _ bindings [] -> any capturesStatus bindings
+            T_SimpleCommand _ [] [name, status] |
+                getLiteralString name `elem` [Just "return", Just "exit"] -> isStatus status
+            T_SimpleCommand _ [] (name:rest) ->
+                getLiteralString name `elem` map Just declarations && any capturesStatus rest
+            _ -> False
+    declarations = ["local", "typeset", "declare", "integer", "float", "readonly", "export", "private"]
+    capturesStatus (T_Assignment _ Assign _ [] value) = isStatus value
+    capturesStatus _ = False
+    isStatus value = case getWordParts value of
+        [T_DollarBraced _ _ body] -> getLiteralString body == Just "?"
+        _ -> False
+
     -- Contains "L", even though BSD grep does not exit early with this flag,
     -- but GNU grep does. This is consistent with the linter practice of warning
     -- about potential problems, while also allowing users to disable specific
     -- linter checks locally.
-    earlyExitFlags = ["q", "quiet", "--silent", "m", "max-count", "L"]
-    isEarlyExitFlag name = name `elem` earlyExitFlags
+    quietFlags = ["q", "quiet", "--silent"]
+    earlyExitFlags = ["m", "max-count", "L"]
     parseGrepOpts = getOpts (True, True)
         "cilLnoqsvwxhHrRbaEFGPe:f:m:A:B:C:d:D:"
         (map (\name -> (name, True)) longOptionsConsumingParameter)
     longOptionsConsumingParameter =
         ["regexp", "file", "max-count", "after-context", "before-context",
             "context", "directories", "devices"]
-    warnMsg = unwords $
-      [
-        "In pipefail mode, flags like -q, -m, or -L can cause grep to exit early, aborting the pipeline with SIGPIPE.",
-        "Use a non-pipe input like '< <(cmd)' or '<<<' instead."
-      ]
+    warnMsg = "In pipefail mode, the exit code of grep -q/-m/-L is subject to a race. " ++
+              "Use a non-pipe input like '< <(cmd)' or '<<<' instead."
 
 
 prop_checkTrapQuotes1 = verify checkTrapQuotes "trap \"echo $num\" INT"

@@ -44,6 +44,7 @@ import Data.Semigroup
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map as Map
 import qualified Data.Set as Set
+import System.FilePath (takeFileName)
 
 import Test.QuickCheck.All (forAllProperties)
 import Test.QuickCheck.Test (maxSuccess, quickCheckWithResult, stdArgs)
@@ -109,16 +110,21 @@ data Parameters = Parameters {
     -- Whether this zsh script turns on globsubst, or emulates sh, ksh or csh,
     -- so that the result of an expansion can be a pattern.
     hasZshGlobSubst :: Bool,
-    -- Whether zsh's EXTENDED_GLOB syntax, like (#q) glob qualifiers, works:
-    -- the script sets the option, or it has no #! line and so is a sourced
-    -- file or completion function, which usually gets it from the caller.
+    -- Whether zsh's EXTENDED_GLOB syntax is expected to work: the script
+    -- sets the option, or the shebang-less file is assumed to be sourced.
     hasZshExtendedGlob :: Bool,
+    -- zsh: the command at the end of a file in the form of an autoloaded
+    -- function, which calls the function of the file's name with "$@"
+    zshAutoloadCall :: Maybe Id,
     -- Whether this is zsh with MULTIOS on, so that `cmd > file | cmd2`
     -- writes to both.
     hasZshMultios :: Bool,
     -- Whether a visible zsh option change enables GLOB_ASSIGN or disables EQUALS.
     setsZshGlobAssign :: Bool,
     unsetsZshEquals :: Bool,
+    -- Whether a zsh script sets CONTINUE_ON_ERROR, with which it goes on with
+    -- its next statement after a fatal error
+    setsZshContinueOnError :: Bool,
     -- Whether a zsh script makes unset parameters an error
     unsetsZshUnset :: Bool,
     -- zsh: errexit, pipefail and allexport turned on in each function, by
@@ -134,6 +140,7 @@ data Parameters = Parameters {
     zshArrayAssignments :: Set.Set String,
     zshCompatibilityScopes :: Set.Set Id,
     zshPriorStatements :: Map.Map Id Token,
+    zshNextStatements :: Map.Map Id Token,
     -- Includes temporary assignments on calls, which can shadow a global in zsh.
     zshAssignmentSites :: Map.Map String [Token],
     -- The names that this script sets or declares as a whole, rather than
@@ -141,6 +148,10 @@ data Parameters = Parameters {
     wholeAssignments   :: Set.Set String,
     -- The names of functions and aliases that this script defines
     definedNames       :: Set.Set String,
+    -- zsh: the names after the first one of the function definitions with
+    -- several names, as in `function mkcd takedir { ..; }`. They have no
+    -- token, so definedNames doesn't include them.
+    zshOtherFunctionNames :: [String],
     -- A map from Id to Token
     idMap              :: Map.Map Id Token,
     -- A map from Id to parent Token
@@ -186,7 +197,8 @@ defaultSpec pr = spec {
     asShellType = Nothing,
     asCheckSourced = False,
     asExecutionMode = Executed,
-    asTokenPositions = prTokenPositions pr
+    asTokenPositions = prTokenPositions pr,
+    asZshOtherFunctionNames = prZshOtherFunctionNames pr
 } where spec = newAnalysisSpec (fromJust $ prRoot pr)
 
 pScript s =
@@ -316,9 +328,12 @@ makeParameters spec = params
             shellType params == Zsh && containsZshOption ["globsubst"] ["sh", "ksh", "csh"] root,
         hasZshExtendedGlob =
             shellType params == Zsh && (not (hasShebang root) || zshSets "extendedglob"),
+        zshAutoloadCall =
+            if shellType params == Zsh then zshAutoloadSelfCall (asFilename spec) root else Nothing,
         hasZshMultios =
             shellType params == Zsh && not (containsZshMultiosOff root),
         setsZshGlobAssign = shellType params == Zsh && zshSets "globassign",
+        setsZshContinueOnError = shellType params == Zsh && zshSets "continueonerror",
         unsetsZshEquals = shellType params == Zsh && ZshUnsetOption "equals" `elem` zshChanges,
         unsetsZshUnset = shellType params == Zsh && ZshUnsetOption "unset" `elem` zshChanges,
         zshLocalOptionScopes =
@@ -333,6 +348,7 @@ makeParameters spec = params
             [name | Assignment (_, _, name, DataArray _) <- variableFlow params],
         zshCompatibilityScopes = zshLocalCompatibilityScopes params root,
         zshPriorStatements = Map.fromList [(getId after, before) | (before, after) <- adjacentStatements root],
+        zshNextStatements = Map.fromList [(getId before, after) | (before, after) <- adjacentStatements root],
         zshAssignmentSites = Map.fromListWith (++) $
             [(name, [token]) | Assignment (_, token, name, _) <- variableFlow params]
             ++ [(name, [token]) | token@(T_Assignment _ _ name _ _) <- Map.elems (idMap params)],
@@ -353,6 +369,7 @@ makeParameters spec = params
                         [takeWhile (/= '=') s | s <- map onlyLiteralString args, '=' `elem` s]
                     _ -> []
             in Set.fromList . execWriter $ doAnalysis (tell . names) root,
+        zshOtherFunctionNames = asZshOtherFunctionNames spec,
         tokenPositions = asTokenPositions spec,
         cfgAnalysis = do
             guard $ extendedAnalysisMode /= ExtendedAnalysisNone
@@ -488,6 +505,35 @@ zshDirectSimpleCommand t = case t of
 zshOwnTokens t = case t of
     T_Function {} -> []
     OuterToken _ inner -> t : concatMap zshOwnTokens (foldr (:) [] inner)
+
+-- The tokens whose commands and expansions run in this shell: not the bodies
+-- of the functions defined here, and not what a subshell or a substitution
+-- runs in a process of its own.
+zshCurrentShellTokens t = case t of
+    T_Function {} -> []
+    T_Subshell {} -> []
+    T_DollarExpansion {} -> []
+    T_Backticked {} -> []
+    T_ProcSub {} -> []
+    OuterToken _ inner -> t : concatMap zshCurrentShellTokens (foldr (:) [] inner)
+
+-- Whether the token at the head of this path, which leads up from it, runs in
+-- a process of its own on the way: in a subshell, a substitution, a job in
+-- the background, or a pipeline that it isn't the last command of
+zshRunsInSubshell :: [Token] -> Bool
+zshRunsInSubshell path = any alone path || or (zipWith notLast path (drop 1 path))
+  where
+    alone t = case t of
+        T_Subshell {} -> True
+        T_DollarExpansion {} -> True
+        T_Backticked {} -> True
+        T_ProcSub {} -> True
+        T_Backgrounded {} -> True
+        T_CoProc {} -> True
+        _ -> False
+    notLast child parent = case parent of
+        T_Pipeline _ _ commands@(_:_:_) -> getId child /= getId (last commands)
+        _ -> False
 
 -- LOCAL_OPTIONS at return determines whether changes persist. Require a
 -- setup command that cannot be bypassed by an earlier explicit transfer,
@@ -731,8 +777,8 @@ zshOptionsOutsideLocalScopes root = go False root
                 [change | not local, change <- zshCommandOptionChangesIn commandBuiltins t]
                 ++ concatMap (go local) (foldr (:) [] inner)
 
--- zsh: the functions that keep their options local and turn errexit,
--- pipefail or allexport on, with those changes, and the functions of the
+-- zsh: the functions that keep the options below local and turn them on,
+-- with those changes, and the functions of the
 -- script that they call, which run with the same options, as in
 -- `f() { setopt localoptions pipefail; g; }; g() { cmd | grep -q x; }`.
 -- A called function that runs emulate starts from that mode's options, so it
@@ -753,7 +799,7 @@ zshLocalOptionScopesOf root =
             T_AnonymousFunction id _ body | zshKeepsOptionsLocal commandBuiltins body -> [(id, body)]
             _ -> []
     -- The options that checks ask about at a token, with hasErrexitAt and the like
-    checked change = change `elem` map ZshSetOption ["errexit", "pipefail", "allexport"]
+    checked change = change `elem` map ZshSetOption ["errexit", "pipefail", "allexport", "ksharrays"]
     -- The functions of the script by name, but not the ones that run emulate
     functions = Map.fromListWith (++) . execWriter $ doAnalysis (tell . function) root
     function t =
@@ -862,6 +908,102 @@ hasShebang root =
         T_Script _ (T_Literal _ shebang) _ -> not (null shebang)
         _ -> False
 
+-- zsh: an autoloaded function file can start with a #! line for editors and
+-- still run as a function, with the options of the shell that calls it. Such
+-- a file defines the function of its own name and ends by calling it with its
+-- arguments, `name() { ... }; name "$@"`, so that it works whether zsh runs
+-- the file as the function's body or as code that defines the function. A
+-- script that ends with `main "$@"` isn't one. This is that last command. A
+-- script named after its main function has the same form, so the form alone
+-- says nothing about how the file runs.
+prop_zshAutoloadSelfCall1 = isJust . zshAutoloadSelfCall "sections/sz::python" $
+    autoloadTestRoot "#!/usr/bin/env zsh\nfunction sz::python {\n  true\n}\nsz::python \"$@\""
+prop_zshAutoloadSelfCall2 = isJust . zshAutoloadSelfCall "+vi-hg" $
+    autoloadTestRoot "#!/bin/zsh\n+vi-hg() { ret=1; }\n\n# call it\n+vi-hg \"${@}\"\n"
+prop_zshAutoloadSelfCall3 = not $ any (isJust . uncurry zshAutoloadSelfCall) [
+    ("tool", autoloadTestRoot "#!/bin/zsh\nmain() { true; }\nmain \"$@\""),
+    ("tool", autoloadTestRoot "#!/bin/zsh\ntool \"$@\""),
+    ("tool", autoloadTestRoot "#!/bin/zsh\ntool() { true; }\ntool \"$@\"\nexit 0"),
+    ("tool", autoloadTestRoot "#!/bin/zsh\ntool() { true; }\ntool"),
+    ("tool", autoloadTestRoot "#!/bin/zsh\nf() { tool() { true; }; }\ntool \"$@\"")
+    ]
+autoloadTestRoot = fromJust . prRoot . pScript
+zshAutoloadSelfCall :: String -> Token -> Maybe Id
+zshAutoloadSelfCall filename root = do
+    T_Script _ _ statements <- return $ unannotated root
+    lastStatement : _ <- return $ reverse statements
+    T_SimpleCommand id [] [command, argument] <- return $ unwrapped lastStatement
+    let name = takeFileName filename
+    guard $ getLiteralString command == Just name && passesArguments argument
+    guard $ any (definesFunction name . unwrapped) statements
+    return id
+  where
+    unannotated t = case t of
+        T_Annotation _ _ x -> unannotated x
+        _ -> t
+    unwrapped t = case t of
+        T_Annotation _ _ x -> unwrapped x
+        T_Pipeline _ [] [x] -> unwrapped x
+        T_Redirecting _ [] x -> unwrapped x
+        _ -> t
+    passesArguments word = case word of
+        T_NormalWord _ [T_DoubleQuoted _ [T_DollarBraced _ _ l]] -> getLiteralString l == Just "@"
+        T_NormalWord _ [T_DollarBraced _ _ l] -> getLiteralString l == Just "@"
+        _ -> False
+    definesFunction name t = case t of
+        T_Function _ _ _ function _ -> function == name
+        _ -> False
+
+-- zsh: the words that can name the command that a simple command runs, each
+-- with the words after it: the first one, and the next one after a precommand
+-- modifier or an option of one, as in `noglob typeset -a name`. The command
+-- after nocorrect or time is a token of its own. A name that isn't written
+-- out is Nothing.
+zshNamedCommands :: [Token] -> [(Maybe String, [Token])]
+zshNamedCommands commandWords = case commandWords of
+    w : rest | maybe False (\s -> s `elem` precommands || "-" `isPrefixOf` s) (getLiteralString w) ->
+        (getLiteralString w, rest) : zshNamedCommands rest
+    w@(T_NormalWord {}) : rest -> [(getLiteralString w, rest)]
+    _ -> []
+  where
+    precommands = "command" : "exec" : "time" : zshPrecommandModifiers
+
+-- Whether a simple command runs one of these commands, and its arguments
+zshRunning :: [String] -> Token -> Maybe (String, [Token])
+zshRunning names t = case t of
+    T_SimpleCommand _ _ commandWords ->
+        listToMaybe [(c, args) | (Just c, args) <- zshNamedCommands commandWords, c `elem` names]
+    _ -> Nothing
+
+-- The text of a word, or of a piece of one, as zsh reads it: with the
+-- escapes of $'..' decoded, as getLiteralString does for the words that are
+-- written out. An expansion stays what oversimplify makes of it.
+zshText :: Token -> String
+zshText t = case t of
+    T_DollarSingleQuoted _ s -> fromMaybe s (getLiteralString t)
+    T_NormalWord _ parts -> concatMap zshText parts
+    T_DoubleQuoted _ parts -> concatMap zshText parts
+    _ -> concat (oversimplify t)
+
+-- A function name that isn't plain text. zsh takes quotes and backslashes
+-- away and expands the rest, so the name that it defines can't be read here,
+-- as in function "TRAPDEBUG" { ..; }. In function -T name { ..; } the first
+-- word is an option.
+zshOddName :: String -> Bool
+zshOddName name = "-" `isPrefixOf` name || any (`elem` "\"'\\$`{}*?[]~=") name
+zshOddFunctionName :: Token -> Bool
+zshOddFunctionName t = case t of
+    T_Function _ _ _ name _ -> zshOddName name
+    _ -> False
+
+-- An alias command that may define an alias: one with a word that has an =,
+-- that starts with - or +, or that isn't written out. `alias name` only
+-- lists.
+zshDefinesAlias :: Token -> Bool
+zshDefinesAlias t = case zshRunning ["alias"] t of
+    Just (_, args) -> any (maybe True (\s -> '=' `elem` s || take 1 s `elem` ["-", "+"]) . getLiteralString) args
+    Nothing -> False
+
 -- zsh: does the script turn on an option that makes unquoted expansions act
 -- like in sh or ksh, as in `setopt shwordsplit` or `emulate sh`?
 prop_containsZshShCompatibility1 = containsZshShCompatibility' "setopt local_options SH_WORD_SPLIT"
@@ -894,9 +1036,12 @@ zshLocalCompatibilityScopes params root =
         tell $ map getId . take 1 . filter scoped $ getPathList t
     getPathList = NE.toList . getPath (parentMap params)
     changesExpansion change = case change of
-        ZshSetOption option -> option `elem` ["shwordsplit", "globsubst", "ksharrays"]
+        ZshSetOption option -> option `elem` expansionOptions
+        ZshUnsetOption option -> hasZshShCompatibility params && option `elem` expansionOptions
         ZshEmulate mode -> mode `elem` ["sh", "ksh", "csh"]
+            || hasZshShCompatibility params && mode == "zsh"
         _ -> False
+    expansionOptions = ["shwordsplit", "globsubst", "ksharrays"]
     scoped t = case t of
         T_Function {} -> True
         T_AnonymousFunction {} -> True
@@ -1835,6 +1980,44 @@ getZshModifiedVariables t =
                else getModifiedVariables t
         _ -> getModifiedVariables t
 
+-- The zsh read options precede the destination words. In particular, an
+-- operand of -d or -u can look like another option.
+zshReadOptions :: [Token] -> ([Char], [Token])
+zshReadOptions = zshReadOptionsWith getLiteralString
+
+zshReadOptionsWith :: (Token -> Maybe String) -> [Token] -> ([Char], [Token])
+zshReadOptionsWith literal = readOptions []
+  where
+    readOptions acc list =
+        case list of
+            (t:rest) | Just s <- literal t, s `elem` ["-", "--"] -> (acc, rest)
+            (t:rest) | Just ('-':opts@(_:_)) <- literal t -> readCluster acc opts rest
+            _ -> (acc, list)
+    readCluster acc opts rest =
+        case opts of
+            [] -> readOptions acc rest
+            -- -u takes a number, or p for the coprocess, and zsh refuses
+            -- anything else in the same word, like the 0ek of an old -u0ek.
+            -- That was written as more options, so it's read as them.
+            ('u':more) | not (null more || more == "p" || all isDigit more) ->
+                readCluster ('u':acc) (dropWhile isDigit more) rest
+            (c:more) | c `elem` "du" ->
+                if null more then readOptions (c:acc) (drop 1 rest) else readOptions (c:acc) rest
+            -- -t and -k take a number: the rest of their word when that starts
+            -- with a digit, else the next word when that does, and then zsh
+            -- drops the letters behind them (read -tr 5 has no -r). A word
+            -- that isn't written out after them is taken for the number.
+            (c:more) | c `elem` "tk" ->
+                case more of
+                    d:_ | isDigit d -> readOptions (c:acc) rest
+                    _ | startsWithDigit rest || unknown rest -> readOptions (c:acc) (drop 1 rest)
+                    _ -> readCluster (c:acc) more rest
+            (c:more) -> readCluster (c:acc) more rest
+    startsWithDigit (t:_) = maybe False (\s -> take 1 s /= "" && isDigit (head s)) (literal t)
+    startsWithDigit [] = False
+    unknown (t:_) = isNothing (literal t)
+    unknown [] = False
+
 zshCommandAssignments base id prefix name args =
     case name of
         _ | name `elem` ["builtin", "noglob", "nocorrect", "-"] ->
@@ -1904,7 +2087,7 @@ zshCommandAssignments base id prefix name args =
     -- optional number), then names. The first name can be name?prompt.
     -- With no names, REPLY (or reply with -A) is set. -e assigns nothing.
     readNames =
-        let (options, rest) = readOptions [] args
+        let (options, rest) = zshReadOptions args
             names = [(t, takeWhile (/= '?') s) | t <- rest, Just s <- [literal t `mplus` withPrompt t]]
             valid = [(t, s) | (t, s) <- names, isVariableName s]
         in if 'e' `elem` options || 'E' `elem` options && null valid then [] else
@@ -1925,27 +2108,6 @@ zshCommandAssignments base id prefix name args =
         (t:_:rest) | Just ['-', _] <- literal t -> dropSysreadOptions rest
         (t:rest) | Just ('-':_) <- literal t -> dropSysreadOptions rest
         _ -> list
-    readOptions acc list =
-        case list of
-            (t:rest) | Just s <- literal t, s `elem` ["-", "--"] -> (acc, rest)
-            (t:rest) | Just ('-':opts@(_:_)) <- literal t -> readCluster acc opts rest
-            _ -> (acc, list)
-    readCluster acc opts rest =
-        case opts of
-            [] -> readOptions acc rest
-            (c:more) | c `elem` "du" ->
-                if null more then readOptions (c:acc) (drop 1 rest) else readOptions (c:acc) rest
-            (c:more) | c `elem` "tk" ->
-                let digits = takeWhile (\x -> isDigit x || x == '.') more
-                in if not (null digits)
-                    then readCluster (c:acc) (drop (length digits) more) rest
-                    else if null more && startsWithDigit rest
-                        then readOptions (c:acc) (drop 1 rest)
-                        else readCluster (c:acc) more rest
-            (c:more) -> readCluster (c:acc) more rest
-    startsWithDigit (t:_) = maybe False (\s -> take 1 s /= "" && isDigit (head s)) (literal t)
-    startsWithDigit [] = False
-
     -- zparseopts: -a NAME, -A NAME, and NAME in every spec=NAME
     zparseoptsNames = go args
       where
@@ -2126,6 +2288,22 @@ isTestCommand t =
         T_Annotation _ _ t -> isTestCommand t
         T_Pipeline _ _ [t] -> isTestCommand t
         _ -> False
+
+-- Checks whether the current parent path is part of a condition
+isCondition (x NE.:| xs) = foldr go (const False) xs x
+  where
+    go _ _ T_BatsTest{} = True -- count anything in a @test as conditional
+    go parent go_rest child =
+        getId child `elem` map getId (getConditionChildren parent) || go_rest parent
+    getConditionChildren t =
+        case t of
+            T_AndIf _ left right -> [left]
+            T_OrIf id left right -> [left]
+            T_IfExpression id conditions elses -> concatMap (take 1 . reverse . fst) conditions
+            T_WhileExpression id c l -> take 1 . reverse $ c
+            T_UntilExpression id c l -> take 1 . reverse $ c
+            _ -> []
+
 
 return []
 runTests =  $( [| $(forAllProperties) (quickCheckWithResult (stdArgs { maxSuccess = 1 }) ) |])
