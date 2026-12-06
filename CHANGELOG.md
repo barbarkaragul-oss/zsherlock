@@ -12,6 +12,19 @@
   of 1,500 bash/sh scripts, using the median of three runs
 
 ### Fixed
+- zsh: in a file that reads names with `${(P)...}`, an array named in a field
+  of a table entry, as in `'general:General options:general_opts'` picked
+  apart with `${entry##*:}`, no longer gets SC2034
+- zsh: a variable read in the code of an `e` glob qualifier, as in
+  `*(Ne['_is $dir'])`, no longer gets SC2034: zsh runs that code when the
+  glob expands
+- zsh: a lone `>&1` or `>&2` no longer gets SC2188: zsh runs `$NULLCMD`
+  (`cat`) for it, which copies stdin. Under `emulate sh` (`sh_nullcmd`) it
+  still does
+- zsh: a value read with `${(z)name}` no longer gets SC2089 and SC2090: `(z)`
+  splits it as shell words, at its quotes too
+- zsh: an expansion with a `(q)` flag, as in `ssh host cmd "${(q)@}"`, no
+  longer gets SC2029: it is quoted for the remote shell on purpose
 - zsh: a bare `name=()` or `name+=(...)` no longer counts as a sign that
   `name` is an indexed array, since zsh keeps an associative array's type
   through both. So `h=(); h[$line]=1` no longer gets SC2004 when nothing else
