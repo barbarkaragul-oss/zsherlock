@@ -3700,6 +3700,12 @@ prop_checkQuotesInLiteralsZsh2 = verifyNotTree checkQuotesInLiterals "#!/bin/zsh
 prop_checkQuotesInLiteralsZsh3 = verifyTree checkQuotesInLiterals "#!/bin/zsh\nsetopt sh_word_split\nopen='start \"\"'; $open foo"
 prop_checkQuotesInLiteralsZshWords = verifyNotTree checkQuotesInLiterals "#!/bin/zsh\ncmd=\"stat -c '%Z'\"\nt=${$(${(z)cmd} file):Q}"
 prop_checkQuotesInLiteralsZshSplitOnly = verifyTree checkQuotesInLiterals "#!/bin/zsh\ncmd=\"stat -c '%Z'\"\n${=cmd} file"
+prop_checkQuotesInLiteralsZshWordsAsData = all (verifyTree checkQuotesInLiterals) [
+    "#!/bin/zsh\ncmd=\"stat -c '%Z'\"\napp ${(z)cmd}",
+    "#!/bin/zsh\ncmd=\"test -f 'a b'\"\n${(z)cmd}",
+    "#!/bin/zsh\ncmd=\"test -f 'a b'\"\nt=${$(${(z)cmd}):Q}"]
+prop_checkQuotesInLiteralsZshNestedUnquote = verifyNotTree checkQuotesInLiterals
+    "#!/bin/zsh\ncmd=\"stat -c '%Z'\"\napp ${(@Q)${(z)cmd}}"
 checkQuotesInLiterals params t =
     doVariableFlowAnalysis readF writeF Map.empty (variableFlow params)
   where
@@ -3742,13 +3748,44 @@ checkQuotesInLiterals params t =
             T_DollarBraced _ _ l -> not . hasZshSplittingFlag . concat $ oversimplify l
             _ -> True
 
-    -- zsh's (z) flag splits the value as shell code, at its quotes too
-    isZshWordParsed t = shellType params == Zsh &&
-        case t of
-            T_DollarBraced _ _ l -> case concat $ oversimplify l of
-                '(':flags -> 'z' `elem` zshFlagLetters flags
-                _ -> False
-            _ -> False
+    -- (z) preserves quote bytes. Nested Q removes them after splitting.
+    -- The stat idiom deliberately keeps quotes in the format and removes
+    -- them from the timestamp that stat prints.
+    isZshWordParsed assignment t = shellType params == Zsh && fromMaybe False (do
+        T_DollarBraced _ True body <- return t
+        name <- stripPrefix "(z)" =<< getLiteralString body
+        guard $ isVariableName name
+        return $ unquotesWords t || unquotesStat assignment t)
+    unquotesWords t = case NE.tail $ getPath parents t of
+        T_NormalWord _ [T_Literal _ flags, _] : T_DollarBraced _ True _ : _ ->
+            flags `elem` ["(Q)", "(@Q)", "(Q@)"]
+        _ -> False
+    unquotesStat assignment t = fromMaybe False $ do
+        piece <- Map.lookup assignment (idMap params)
+        [stat, option, format] <- words <$> getLiteralString piece
+        guard $ (stat, option, format) `elem`
+            [("stat", "-c", "'%Z'"), ("stat", "-f", "'%c'"), ("/usr/bin/stat", "-f", "'%c'")]
+            && S.notMember "stat" (definedNames params) && "stat" `notElem` zshOtherFunctionNames params
+        word@(T_NormalWord _ [_]) : T_SimpleCommand _ [] [command, _] : rest <-
+                return $ NE.tail $ getPath parents t
+        let (inside, outside) = break isDollarExpansion $ takeWhile (not . isFunctionOrScript) rest
+        guard $ all isPlainLink inside
+        T_DollarExpansion _ [_] : above <- return outside
+        return $ getId word == getId command && any unquotesOutput (take 3 above)
+    isDollarExpansion T_DollarExpansion {} = True
+    isDollarExpansion _ = False
+    isFunctionOrScript x = case x of
+        T_Function {} -> True
+        T_Script {} -> True
+        _ -> False
+    isPlainLink x = case x of
+        T_Redirecting _ [] _ -> True
+        T_Pipeline _ [] [_] -> True
+        T_Annotation {} -> True
+        _ -> False
+    unquotesOutput x = case x of
+        T_DollarBraced _ True body -> ":Q" `isSuffixOf` concat (oversimplify body)
+        _ -> False
 
     readF _ expr name = do
         assignment <- getQuotes name
@@ -3758,7 +3795,7 @@ checkQuotesInLiterals params t =
               && not (isQuoteFree (shellType params) parents expr)
               && not (squashesQuotes expr)
               && not (isUnsplitInZsh expr)
-              && not (isZshWordParsed expr)
+              && not (isZshWordParsed j expr)
               -> [
                   makeComment WarningC j 2089 $
                       "Quotes/backslashes will be treated literally. " ++ suggestion,
@@ -4278,12 +4315,32 @@ prop_checkUnusedZshNameTable = verifyNotTree checkUnusedAssignments
     "#!/bin/zsh\nf() {\nlocal -a one_opts=(x)\nlocal -a table=('a:First:one_opts')\nlocal s n\nfor s in $table; do n=${s##*:}; print -r -- ${(P)n}; done\n}\nf"
 prop_checkUnusedZshNameTableWithoutP = verifyCodesTree checkUnusedAssignments [2034]
     "#!/bin/zsh\nf() {\nlocal -a one_opts=(x)\nlocal -a table=('a:First:one_opts')\nlocal s\nfor s in $table; do print -r -- ${s##*:}; done\n}\nf"
+prop_checkUnusedZshNameTableIndirectField = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nf() {\nlocal label=x\nlocal -a one_opts=(x) table=('a:label:one_opts')\nlocal s\nfor s in \"${table[@]}\"; do print -r -- \"${(P)${s##*:}}\"; done\n}\nf"
+prop_checkUnusedZshNameTableUnrelatedRead = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nf() {\nlocal -a unused=(x) table=('a:First:unused')\nprint -r -- \"$table\" \"${(P)${:-HOME}}\"\n}\nf"
+prop_checkUnusedZshNameTableOverwrittenRow = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nf() {\nlocal -a unused=(x) table=('a:First:unused')\nlocal s\nfor s in $table; do s=a:First:HOME; print -r -- ${(P)${s##*:}}; done\n}\nf"
+prop_checkUnusedZshNameTableLaterBinding = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nf() {\nlocal -a unused=(x)\nlocal s\nfor s in $table; do print -r -- ${(P)${s##*:}}; done\nlocal -a table=('a:First:unused')\n}\nf"
+prop_checkUnusedZshNameTableUnset = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nf() {\nlocal -a unused=(x) table=('a:First:unused')\nlocal s\nunset table\nfor s in $table; do print -r -- ${(P)${s##*:}}; done\n}\nf"
 prop_checkUnusedZshQualifierCode = all (verifyNotTree checkUnusedAssignments) [
     "#!/bin/zsh\nf() {\nlocal want=x\nprint -r -- *(Ne['_is $want'])\n}\nf",
     "#!/bin/zsh\nf() {\nlocal want=x\nprint -r -- $1/*(@Ne:'_is ${REPLY:P} $want':)\n}\nf"]
 prop_checkUnusedZshQualifierNotCode = all (verifyCodesTree checkUnusedAssignments [2034]) [
     "#!/bin/zsh\nf() {\nlocal want=x\nprint -r -- note:'$want'\n}\nf",
     "#!/bin/zsh\nf() {\nlocal want=x\nprint -r -- *(N)'$want'\n}\nf"]
+prop_checkUnusedZshQualifierLiteralPrefix = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nf() { local want=x; print -r -- 'text(e:''$want'; }; f"
+prop_checkUnusedZshQualifierNoglob = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nf() { local want=x; noglob print -r -- *(Ne['_is $want']); }; f"
+prop_checkUnusedZshQualifierDisabled = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nsetopt no_bare_glob_qual\nf() { local want=x; print -r -- *(e['$want']); }; f"
+prop_checkUnusedZshQualifierLiteralCode = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nf() { local want=x; print -r -- *(Ne[\"print -r -- '\\$want'\"]); }; f"
+prop_checkUnusedZshQualifierExplicit = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nsetopt extended_glob\nf() { local want=x; print -r -- *(#qNe[\"_is \\$want\"]); }; f"
 checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
   where
     flow = variableFlow params
@@ -4310,7 +4367,7 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
                     name ++ " appears unused. Verify use (or export if used externally)."
         [] -> return ()
     readElsewhere name token = shellType params == Zsh
-        && (vcsInfoHookOutput name token || isAutoloadedGlobal name token)
+        && (vcsInfoHookOutput name token || isAutoloadedGlobal name token || readsTableField name token)
 
     -- Prompt frameworks read settings that a theme or the user's config sets:
     -- Oh My Zsh's ZSH_THEME_*, powerlevel10k's POWERLEVEL9K_* and spaceship's SPACESHIP_*
@@ -4518,16 +4575,98 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
     takesNames arg = case arg of
         Just ('-':c:letters) -> c /= '-' && any (`elem` "ak") (c:letters)
         _ -> False
-    passedWords = S.fromList $ concatMap wordsIn tokens ++ concatMap tableNames tokens
-    -- A table of entries like 'key:label:name_opts', picked apart with
-    -- ${entry##*:} before ${(P)...} reads the array it names.
-    tableNames x = case x of
-        T_Array _ elements -> [field | Just text <- map getLiteralString elements, ':' `elem` text,
-                                       field <- colonFields text, isVariableName field]
-        _ -> []
-    colonFields s = case break (== ':') s of
-        (a, _:rest) -> a : colonFields rest
-        (a, []) -> [a]
+    passedWords = S.fromList $ concatMap wordsIn tokens
+
+    -- Trace only the selected final field from an array used as loop input.
+    -- An unrelated indirect expansion does not consume any field of a table.
+    readsTableField name token = fromMaybe False $ do
+        before <- tablePosition token
+        at <- Map.lookup (tableScope token, name) fieldReads
+        return $ before < at
+    fieldReads = Map.fromListWith max
+        [ ((scope, field), at)
+        | (scope, at, entries) <- Map.elems consumedTables
+        , Just text <- map getLiteralString entries
+        , let (reversed, rest) = break (== ':') (reverse text)
+        , not (null rest), let field = reverse reversed, isVariableName field ]
+    consumedTables = Map.fromListWith laterUse (mapMaybe tableRead tokens)
+    laterUse next@(_, at, _) prev@(_, earlier, _)
+        | at > earlier = next
+        | otherwise = prev
+    tableScope = zshCodeScope params
+    tablePosition node = fst <$> Map.lookup (getId node) (tokenPositions params)
+    tableWrites = Map.fromListWith (++)
+        [ ((tableScope binding, name), [binding])
+        | Assignment (_, binding, name, value) <- flow, writesValue value ]
+    writesValue (DataString SourceDeclaration) = False
+    writesValue (DataArray SourceDeclaration) = False
+    writesValue (DataString SourceChecked) = False
+    writesValue _ = True
+
+    tableRead expr@(T_DollarBraced _ True body) = do
+        row <- indirectRow expr body
+        loop@(T_ForIn _ [index] [input] _) <- find isFor (tablePath expr)
+        guard $ row == index && tableScope loop == tableScope expr
+        guard $ all ((== getId loop) . getId) $ writesOf loop row
+        [T_DollarBraced _ _ array] <- return $ getWordParts input
+        (name, suffix) <- span isVariableChar <$> getLiteralString array
+        guard $ isVariableName name &&
+            (suffix == "[@]" || null suffix && isNativeZsh params && not (zshMayChangeExpansionAt params loop))
+        [binding@(T_Assignment _ Assign _ [] (T_Array _ entries))] <- return $ writesOf loop name
+        at <- tablePosition loop
+        before <- tablePosition binding
+        guard $ before < at && tableVisible binding loop
+            && name `S.notMember` associativeTables && all (not . possiblyUnset) [name, row]
+        return (getId binding, (tableScope loop, at, entries))
+    tableRead _ = Nothing
+    associativeTables = S.fromList $ getAssociativeArrays t
+    tableUnsets = [getLiteralString arg | node <- tokens,
+                    (_, args) <- maybeToList (zshRunning ["unset"] node), arg <- args]
+    dynamicUnset = any (maybe True (\arg -> "-" `isPrefixOf` arg && 'm' `elem` arg)) tableUnsets
+    unsetTableNames = S.fromList (catMaybes tableUnsets)
+    possiblyUnset name = dynamicUnset || S.member name unsetTableNames
+    writesOf node name = Map.findWithDefault [] (tableScope node, name) tableWrites
+    tablePath = NE.toList . getPath (parentMap params)
+    isFor T_ForIn {} = True
+    isFor _ = False
+    isTableStatement T_Pipeline {} = True
+    isTableStatement _ = False
+    tableVisible binding loop =
+        case dropWhile (not . isTableStatement) (tablePath binding) of
+            T_Pipeline _ [] [T_Redirecting _ [] cmd] : holder : _
+                | tableList holder && declarative cmd ->
+                    any ((== getId holder) . getId) $ tablePath loop
+            _ -> False
+    tableList T_Script {} = True
+    tableList T_BraceGroup {} = True
+    tableList _ = False
+    declarative (T_SimpleCommand _ _ []) = True
+    declarative cmd = getCommandName cmd `elem` map Just ["local", "typeset", "private", "declare", "readonly"]
+
+    indirectRow expr body = case body of
+        T_NormalWord _ [T_Literal _ "(P)", value] -> finalFieldOf value
+        _ -> do
+            temp <- stripPrefix "(P)" =<< getLiteralString body
+            guard $ isVariableName temp
+            statement <- find isTableStatement $ tablePath expr
+            earlier <- Map.lookup (getId statement) (zshPriorStatements params)
+            (target, value) <- singleAssignment earlier
+            guard $ target == temp
+            [part] <- return $ getWordParts value
+            finalFieldOf part
+    -- name=value, or local/typeset/private/declare with that one assignment
+    singleAssignment statement = case statement of
+        T_Pipeline _ [] [T_Redirecting _ [] (T_SimpleCommand _ [T_Assignment _ Assign target [] value] [])] ->
+            Just (target, value)
+        T_Pipeline _ [] [T_Redirecting _ [] cmd@(T_SimpleCommand _ [] [_, T_Assignment _ Assign target [] value])]
+            | getCommandName cmd `elem` map Just ["local", "typeset", "private", "declare"] -> Just (target, value)
+        _ -> Nothing
+    finalFieldOf (T_DollarBraced _ True body) = do
+        (row, "##*:") <- span isVariableChar <$> getLiteralString body
+        guard $ isVariableName row
+        return row
+    finalFieldOf _ = Nothing
+
     wordsIn x = mapMaybe getLiteralString $ case x of
         T_SimpleCommand _ _ (cmd:args) | not $ isDeclarationOrOutput cmd -> args
         T_Array _ elements -> elements
@@ -4604,7 +4743,7 @@ zshDeferredReads params root directReads =
         | usesCompletion && "((" `isPrefixOf` code && not (isDisplayText word)
         , any isArray (NE.tail $ getPath (parentMap params) word)
             || maybe False isCompletionCommand (getClosestCommand (parentMap params) word) = [code]
-    codeAt word = concatMap actionCode $ actionsIn word
+    codeAt word = qualifierCode word ++ concatMap actionCode (actionsIn word)
     isArray T_Array {} = True
     isArray _ = False
 
@@ -4633,9 +4772,7 @@ zshDeferredReads params root directReads =
     -- code, what's printed right away is shown as it is, the specs of
     -- completion functions are read above, and the $name in code for awk and
     -- the like isn't the shell's.
-    readsAt t@(T_SingleQuoted _ s)
-        | isGlobQualifierCode t = zshDeferredParameterNames s
-        | otherwise = laterReads t s
+    readsAt t@(T_SingleQuoted _ s) = laterReads t s
     readsAt t@(T_DollarSingleQuoted _ s) = laterReads t s
     readsAt t@(T_DoubleQuoted _ parts)
         | any hasDollar parts = laterReads t $ concatMap literalPart parts
@@ -4661,27 +4798,52 @@ zshDeferredReads params root directReads =
             maybe [] arithmeticNames (getGlobOrLiteralString value)
     readsAt _ = []
 
-    -- The code of an e glob qualifier, as in *(Ne['_is $dir']) or
-    -- *(e:'test -d $dir':), runs when the glob is expanded.
-    isGlobQualifierCode t = case NE.tail $ getPath (parentMap params) t of
-        T_NormalWord _ parts : rest ->
-            let before = concat . concatMap oversimplify $ takeWhile (\p -> getId p /= getId t) parts
-                inExtglob = case rest of
-                    T_Extglob {} : _ -> True
-                    _ -> False
-            in qualifierLead inExtglob before
+    -- The parser uses T_Extglob for ordinary groups as well. Require a
+    -- trailing qualifier in a filename-generation position and a matched
+    -- delimiter around the literal code. Parse the code with other fragments.
+    qualifierCode word@(T_NormalWord _ parts) = case reverse parts of
+        T_Extglob _ prefix [T_NormalWord _ body]:_
+            | prefix `elem` ["", "*", "?"]
+            , Just (explicit, code) <- qualifierBody body
+            , not (globDisabled || isZshNoglobbed params word)
+            , if explicit then hasZshExtendedGlob params && not extendedDisabled else not bareDisabled
+            , filenameExpansion word -> [code]
+        _ -> []
+    qualifierCode _ = []
+    qualifierBody body = do
+        let (opening, quoted) = span isUnquotedQualifierPart body
+        before <- concat <$> mapM getGlobOrLiteralString opening
+        codePart:closing <- return quoted
+        guard $ isQuoted codePart
+        code <- getLiteralString codePart
+        after <- concat <$> mapM unquotedQualifierText closing
+        let (explicit, start) = case stripPrefix "#q" before of
+                Just flags -> (True, flags)
+                Nothing -> (False, before)
+        [open] <- stripPrefix "e" (dropWhile simpleQualifier start)
+        let close = fromMaybe open $ lookup open [('(', ')'), ('[', ']'), ('{', '}'), ('<', '>')]
+        rest <- stripPrefix [close] after
+        guard $ not (isAlphaNum open || isSpace open) && all simpleQualifier rest
+        return (explicit, code)
+    simpleQualifier c = c `elem` "ND.@/F*^-"
+    unquotedQualifierText part
+        | isUnquotedQualifierPart part = getGlobOrLiteralString part
+        | otherwise = Nothing
+    isUnquotedQualifierPart T_Literal {} = True
+    isUnquotedQualifierPart T_Glob {} = True
+    isUnquotedQualifierPart _ = False
+    filenameExpansion word = case NE.tail $ getPath (parentMap params) word of
+        T_SimpleCommand {} : _ -> True
+        T_Array {} : _ -> True
+        T_ForIn _ _ arguments _ : _ -> any ((== getId word) . getId) arguments
         _ -> False
-    -- The text from the qualifier's ( up to the quote: flags, then e and
-    -- an optional delimiter.
-    qualifierLead inExtglob text =
-        let (lead, opened) = case break (== '(') (reverse text) of
-                (r, '(':_) -> (reverse r, True)
-                (r, _) -> (reverse r, inExtglob)
-            flags = case reverse lead of
-                d:r | not (isAlphaNum d) -> reverse r
-                _ -> lead
-        in opened && "e" `isSuffixOf` flags
-            && all (\c -> not (isSpace c) && c `notElem` "()'\"$\\") flags
+    globDisabled = hasNoglob params || any (`elem` allOptionChanges)
+        [ZshUnsetOption "glob", ZshGlobFlag 'F' True]
+        || ZshSetOption "shoptionletters" `elem` allOptionChanges && ZshGlobFlag 'f' True `elem` allOptionChanges
+    bareDisabled = any (`elem` allOptionChanges) $
+        [ZshUnsetOption "bareglobqual", ZshSetOption "kshglob"]
+        ++ map ZshEmulate ["sh", "ksh", "csh"]
+    extendedDisabled = ZshUnsetOption "extendedglob" `elem` allOptionChanges
 
     callsHelper action =
         case words action of
@@ -7103,6 +7265,13 @@ prop_checkRedirectedNowhereZsh3 = verify checkRedirectedNowhere "#!/bin/bash\n> 
 prop_checkRedirectedNowhere2 = verify checkRedirectedNowhere "> file | grep foo"
 prop_checkRedirectedNowhereZshCopy = all (verifyNot checkRedirectedNowhere) ["#!/bin/zsh\nf() { >&1; }", "#!/bin/zsh\n>&2"]
 prop_checkRedirectedNowhereZshCopyEmulated = all (verify checkRedirectedNowhere) ["#!/bin/sh\n>&1", "#!/bin/zsh\nemulate sh\n>&1", "#!/bin/zsh\n2>&1", "#!/bin/zsh\n>&3"]
+prop_checkRedirectedNowhereZshChangedNullCommand = all (verify checkRedirectedNowhere) [
+    "#!/bin/zsh\nsetopt SH_NULLCMD\n>&1",
+    "#!/bin/zsh\nf() { emulate -L sh; >&1; }; f",
+    "#!/bin/zsh\nf() { emulate -L ksh; >&1; }; f",
+    "#!/bin/zsh\nf() { local NULLCMD=; >&1; }; f",
+    "#!/bin/zsh\nNULLCMD=:\n>&1",
+    "#!/bin/zsh\nunset NULLCMD\n>&1"]
 prop_checkRedirectedNowhereZsh4 = verifyNot checkRedirectedNowhere "#!/bin/zsh\nx=$(< file | grep foo)"
 prop_checkRedirectedNowhereZsh5 = verify checkRedirectedNowhere "#!/bin/zsh\ngrep foo | < bar"
 prop_checkRedirectedNowhereZsh6 = verify checkRedirectedNowhere "#!/bin/zsh\n2> file | grep foo"
@@ -7120,8 +7289,8 @@ checkRedirectedNowhere params token =
             guard . not $ isInExpansion token
             -- zsh runs $NULLCMD for these, as in `>! file <<< text`
             guard . not $ shellType params == Zsh && hasInput single
-            -- native zsh runs $NULLCMD (cat) for a lone >&1 or >&2, copying stdin
-            guard . not $ isNativeZsh params && copiesStdin single
+            -- The default null command for these duplications is cat.
+            guard . not $ copiesStdin single && hasZshDefaultNullCommand params
             return $ warn (getId redir) 2188 "This redirection doesn't have a command. Move to its command (or use 'true' as no-op)."
 
         T_Pipeline _ _ list -> forM_ (zip (True : repeat False) list) $ \(isFirst, x) -> sequence_ $ do
