@@ -869,6 +869,8 @@ prop_checkUnquotedExpansions13 = verify checkUnquotedExpansions "#!/bin/bash\nco
 prop_checkUnquotedExpansions14 = verify checkUnquotedExpansions "#!/bin/zsh\nsetopt globsubst\ncompadd $(cmd)"
 prop_checkUnquotedExpansions15 = verify checkUnquotedExpansions "#!/bin/zsh\necho compadd $(cmd)"
 prop_checkUnquotedExpansions16 = verify checkUnquotedExpansions "#!/bin/zsh\nrm $(cmd)"
+prop_checkUnquotedExpansionsZshHereString = verifyNot checkUnquotedExpansions "#!/bin/zsh\ngp=$(sed 's/[()]//g' <<< `git_info`)\nsetopt shwordsplit globsubst\ncat <<< x$(cmd)"
+prop_checkUnquotedExpansionsZshHereStringArg = verify checkUnquotedExpansions "#!/bin/zsh\ncat $(cmd) <<< x"
 prop_checkUnquotedExpansionsZshCompletionArray = verifyNot checkUnquotedExpansions
     "#!/bin/zsh\nset -A \"$array_name\" $(_call_program modules list-modules)"
 prop_checkUnquotedExpansionsZshCompletionArrayName = verify checkUnquotedExpansions
@@ -888,8 +890,17 @@ checkUnquotedExpansions params =
     check _ = return ()
     tree = parentMap params
     examine t contents =
-        unless (null contents || shouldBeSplit t || isQuoteFree (shellType params) tree t || usedAsCommandName tree t || isZshCompletionWords t || isZshCompletionArrayData t) $
+        unless (null contents || shouldBeSplit t || isQuoteFree (shellType params) tree t || usedAsCommandName tree t || isZshCompletionWords t || isZshCompletionArrayData t || isZshHereStringWord t) $
             warn (getId t) 2046 "Quote this to prevent word splitting."
+
+    -- zsh neither splits nor globs the word of a here-string, as in
+    -- sed 's/x//' <<< $(cmd), even with shwordsplit or globsubst on
+    isZshHereStringWord t = shellType params == Zsh &&
+        case dropWhile isNormalWord (NE.tail $ getPath tree t) of
+            T_HereString {} : _ -> True
+            _ -> False
+    isNormalWord T_NormalWord {} = True
+    isNormalWord _ = False
 
     shouldBeSplit t =
         getCommandNameFromExpansion t `elem` [Just "seq", Just "pgrep"]
@@ -2342,6 +2353,18 @@ prop_checkArithmeticDerefZsh4 = verify checkArithmeticDeref "#!/bin/zsh\na=(1 2)
 prop_checkArithmeticDerefZsh5 = verify checkArithmeticDeref "#!/bin/zsh\ntypeset -a a; a[$i]=1"
 prop_checkArithmeticDerefZsh6 = verify checkArithmeticDeref "#!/bin/zsh\n(( words[$i] ))"
 prop_checkArithmeticDerefZsh7 = verify checkArithmeticDeref "#!/bin/zsh\nb=1; (( ZINIT[x] + $b ))"
+prop_checkArithmeticDerefZshEmptied = verifyNot checkArithmeticDeref "#!/bin/zsh\nf() { local line; h=(); for line in a; do h[$line]=1; done; }"
+prop_checkArithmeticDerefZshEmptied2 = verifyNot checkArithmeticDeref "#!/bin/zsh\nlocal -a f; h=(); h[$f[1]]=$f[2]"
+prop_checkArithmeticDerefZshAppended = verifyNot checkArithmeticDeref "#!/bin/zsh\nh=(); h+=(k v); h[$k]=1"
+prop_checkArithmeticDerefZshEmptiedThenSet = verify checkArithmeticDeref "#!/bin/zsh\nh=(); h=(a b); h[$i]=1"
+prop_checkArithmeticDerefZshEmptiedIndexed = verify checkArithmeticDeref "#!/bin/zsh\nlocal -a h; h=(); h[$i]=1"
+prop_checkArithmeticDerefZshDeclaredEmpty = verify checkArithmeticDeref "#!/bin/zsh\nlocal -a h=(); h[$i]=1"
+prop_checkArithmeticDerefZshFreshEmpty = verify checkArithmeticDeref
+    "#!/bin/zsh\nunset h\nh=()\nh[$index]=1"
+prop_checkUnusedZshFreshArrayIndex = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nslot=1\nunset lines_out\nlines_out=()\nsysread 'lines_out[slot]'\nprint -r -- \"$lines_out\""
+prop_checkUnassignedZshFreshArrayIndex = verifyCodesTree checkUnassignedReferences [2154]
+    "#!/bin/zsh\nunset h\nh=()\nprint -r -- $(( h[missing_index] ))"
 checkArithmeticDeref params t@(TA_Expansion _ [T_DollarBraced id _ l]) =
     unless (isException (concat $ oversimplify l) || isZshOutputBase || isZshPart) getWarning
   where
@@ -2369,7 +2392,7 @@ checkArithmeticDeref params t@(TA_Expansion _ [T_DollarBraced id _ l]) =
             T_Assignment {} -> return normalWarning
             T_SimpleCommand {} -> return noWarning
             _ -> Nothing
-    isUnknownZshArray name = shellType params == Zsh && not (isZshIndexedName params name)
+    isUnknownZshArray name = shellType params == Zsh && not (isZshIndexedNameAt params t name)
 
     normalWarning = style id 2004 "$/${} is unnecessary on arithmetic variables."
     noWarning = return ()
@@ -3817,6 +3840,64 @@ checkFunctionsUsedExternally params t =
 
 prop_checkUnusedZsh1 = verifyNotTree checkUnusedAssignments "#!/bin/zsh\nPROMPT='%~ '; BUFFER=x; local match mbegin mend; TMPPREFIX=/tmp/x"
 prop_checkUnusedZsh2 = verifyNotTree checkUnusedAssignments "#!/bin/zsh\nbranch=x; RPROMPT='$branch'"
+prop_checkUnusedZshPromptPiece = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='${smiley} >'\nPROMPT=$(printf '%s' \"$main\")"
+prop_checkUnusedZshPromptPieceIf = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nsetopt promptsubst\np=x\nif true; then left='[${p}]'; else left='${p} >'; fi\nPROMPT=\"$left \""
+prop_checkUnusedZshPromptPieceEcho = verifyTree checkUnusedAssignments
+    "#!/bin/zsh\nsmiley=x\nmain='${smiley} >'\necho \"$main\""
+prop_checkUnusedZshPromptPieceWidth = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nleft='${smiley} >'\nPROMPT=$(printf '%*s\\r%s' \"(( $COLUMNS ))\" \"$right\" \"$left\")"
+prop_checkUnusedZshPromptPieceFar = verifyNotTree checkUnusedAssignments $
+    "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='${smiley} >'\n" ++ concat (replicate 20 ": x\n") ++ "PROMPT=\"$main\""
+prop_checkUnusedZshPromptPiecePrintfWidths = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='${smiley} >'\nPROMPT=$(printf '%-20s%05s' \"$main\" \"$main\")"
+prop_checkUnusedZshPromptPieceWidthOnly = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='${smiley} >'\nPROMPT=$(printf '%*s' \"$main\" literal)"
+prop_checkUnusedZshPromptPieceWidthRepeats = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='${smiley} >'\nPROMPT=$(printf '%*s' 4 \"$main\" 8 \"$main\")"
+prop_checkUnusedZshPromptPieceWidthArray = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='${smiley} >'\nwidth_and_text=(4 plain)\nPROMPT=$(printf '%*s' \"${width_and_text[@]}\" \"$main\")"
+prop_checkUnusedZshPromptPieceInvalidFormat = all (verifyCodesTree checkUnusedAssignments [2034] . script) ["%.1s", "%2-s"]
+  where
+    script fmt = "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='${smiley} >'\nPROMPT=$(printf '" ++ fmt ++ "' \"$main\")"
+prop_checkUnusedZshPromptPieceEscapedCopy = all (verifyCodesTree checkUnusedAssignments [2034] . script) [
+    "'\\'\"$main\"",
+    "$(printf '%s%3s' '\\' \"$main\")"]
+  where
+    script value = "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='${smiley} >'\nPROMPT=" ++ value
+prop_checkUnusedZshPromptPieceJoinedName = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='$smiley'\nPROMPT=$(printf '%1sX' \"$main\")"
+prop_checkUnusedZshPromptPieceFarOpaqueWrite = all (verifyCodesTree checkUnusedAssignments [2034] . script) [
+    "eval 'main=plain'\nPROMPT=\"$main\"",
+    "dest=main\nread -r \"$dest\" <<< plain\nPROMPT=\"$main\"",
+    "PROMPT=\"$main\"\neval 'PS1=plain'"]
+  where
+    script tail = "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='${smiley} >'\n"
+        ++ concat (replicate 20 ": x\n") ++ tail
+prop_checkUnusedZshPromptPieceTwice = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='${smiley} >'\nprint -r -- \"$main\"\nPS1=\"$main\""
+prop_checkUnusedZshPromptPiecePrecmd = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nprecmd() { local piece='${smiley} >'; RPROMPT=\"$piece\"; }"
+prop_checkUnusedZshPromptPieceOptionOff = all (verifyCodesTree checkUnusedAssignments [2034]) [
+    "#!/bin/zsh\nsmiley=x; main='${smiley} >'; PROMPT=$main",
+    "#!/bin/zsh\nsetopt promptsubst; smiley=x; main='${smiley} >'; PROMPT=$main; unsetopt prompt_subst",
+    "#!/bin/zsh\nsetopt NO_PROMPT_SUBST; smiley=x; main='${smiley} >'; PROMPT=$main"]
+prop_checkUnusedZshPromptPieceDiscarded = all (verifyCodesTree checkUnusedAssignments [2034]) $ map script [
+    "PROMPT=$(printf '%s' \"$main\" >/dev/null; printf '%s' ok)",
+    "PROMPT=$(printf '%s' \"${#main}\")",
+    "PROMPT=\"$main\"; PS1=plain",
+    "PROMPT=\"$main\"; unset PS1",
+    "PROMPT=\"$main\"; unset smiley",
+    "PROMPT=\"$main\"; unset -m 'smil*'",
+    "PROMPT=\"$main\" true",
+    "f() { main=plain; }; f; PROMPT=\"$main\"",
+    "main=plain; PROMPT=\"$main\""]
+  where
+    script end = "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='${smiley} >'\n" ++ end
+prop_checkUnusedZshPromptPieceScopes = all (verifyCodesTree checkUnusedAssignments [2034]) [
+    "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nf() { local main='${smiley} >'; print -r -- \"$main\"; }\nmain=plain\nPROMPT=\"$main\"",
+    "#!/bin/zsh\nsetopt promptsubst\nprecmd() { local smiley=x; local main='${smiley} >'; RPROMPT=\"$main\"; }"]
 prop_checkUnusedZsh3 = verifyNotTree checkUnusedAssignments "#!/bin/zsh\nlines=x; print -l ${(f)lines}"
 prop_checkUnusedZsh4 = verifyTree checkUnusedAssignments "#!/bin/bash\nBUFFER=x"
 prop_checkUnassignedZshSpec1 = verifyNotTree checkUnassignedReferences "#!/bin/zsh\n_alternative 'a:b:{compadd \"$expl[@]\" $later}'"
@@ -4481,7 +4562,8 @@ zshDeferredReads params root directReads =
     completionSpecs = zshCompletionSpecs params True
     tokens = execWriter $ doAnalysis (tell . (:[])) root
     -- Specs repeat a lot, so each piece of code is only parsed once
-    deferred = concatMap readsAt tokens ++ concatMap codeReads (S.toList . S.fromList $ concatMap codeAt tokens)
+    deferred = promptPieceReads ++ concatMap readsAt tokens
+        ++ concatMap codeReads (S.toList . S.fromList $ concatMap codeAt tokens)
 
     codeAt t@T_SimpleCommand {} =
         let (actions, guards) = completionSpecs t
@@ -4587,6 +4669,171 @@ zshDeferredReads params root directReads =
                 _ -> False
     exclusionPrefix = mkRegex "^\\$\\{[a-zA-Z_][a-zA-Z_0-9]*\\[[^]]+\\]\\}\\(-"
     isDisplayText t = isPrinted t || isOnlyPrintedLater t
+
+    -- Follow templates copied into the prompt. A local value read when the
+    -- prompt is built can have gone out of scope by the time it is displayed.
+    promptPieceReads = do
+        ((_, slot), [assignment@(T_Assignment _ Assign _ [] value)]) <- Map.assocs promptWrites
+        guard $ promptCanSubstitute && not (mayUnsetAny || S.member slot unsetPromptSlots)
+        let path = takeWhile (not . promptScope) $ NE.tail $ getPath (parentMap params) assignment
+        guard $ all straightPromptNode path
+        statement <- maybeToList $ find isPromptPipeline path
+        let copied = S.fromList (copiedParameters value) `S.difference` unsetPieces
+        let laterChanges = any opaquePromptWrite $
+                unfoldr (adjacent (zshNextStatements params)) statement
+        piece <- S.toList $ reachingPieces copied statement
+        guard $ not laterChanges
+        name <- S.toList $ Map.findWithDefault S.empty piece pieceReads
+        guard $ not (S.member name scopedWrites || S.member name unsetPieces)
+        return name
+
+    promptCanSubstitute =
+        ZshUnsetOption "promptsubst" `notElem` allOptionChanges
+            && fromMaybe (not $ hasShebang root) (listToMaybe $ reverse rootPromptState)
+    allOptionChanges = zshScriptOptionChanges root ++ zshOptionsInCommands root
+    rootPromptState = mapMaybe promptState $ zshScriptOptionChanges root
+        ++ concatMap optionChanges (concatMap zshUnconditionalCommands topStatements)
+    optionChanges = zshCommandOptionChangesIn (zshMayRunCommandBuiltin root)
+    topStatements = concat $ getCommandSequences root
+    promptState (ZshSetOption "promptsubst") = Just True
+    promptState (ZshUnsetOption "promptsubst") = Just False
+    promptState (ZshEmulate _) = Just False
+    promptState _ = Nothing
+
+    writes = [(name, place) | Assignment (_, place, name, _) <- variableFlow params]
+    promptWrites = Map.fromListWith (++)
+        [ ((scope place, slot), [place]) | (name, place) <- writes, slot <- maybeToList (promptSlot name) ]
+    promptSlot name = case name of
+        "PS1" -> Just "PROMPT"
+        "PS2" -> Just "PROMPT2"
+        "PS3" -> Just "PROMPT3"
+        "PS4" -> Just "PROMPT4"
+        "RPS1" -> Just "RPROMPT"
+        "RPS2" -> Just "RPROMPT2"
+        _ | name `elem` ["PROMPT", "RPROMPT", "PROMPT2", "PROMPT3", "PROMPT4", "RPROMPT2", "SPROMPT"] -> Just name
+        _ -> Nothing
+    pieceReads = Map.fromListWith S.intersection
+        [ (name, referencesInPiece place) | (name, place) <- writes ]
+    scopedWrites = S.fromList [name | (name, place) <- writes, scope place /= scriptScope]
+    scriptScope = Just $ getId $ withoutAnnotation root
+    withoutAnnotation (T_Annotation _ _ inner) = withoutAnnotation inner
+    withoutAnnotation node = node
+    unsetWords =
+        [ getLiteralString arg | node <- tokens, (_, args) <- maybeToList (zshRunning ["unset"] node), arg <- args ]
+    mayUnsetAny = any (maybe True (\s -> "-" `isPrefixOf` s && 'm' `elem` s)) unsetWords
+    unsetPieces = S.fromList $ catMaybes unsetWords
+    unsetPromptSlots = S.fromList $ mapMaybe promptSlot $ catMaybes unsetWords
+    promptScope node = isFunctionOrAnonymous node || case node of
+        T_Script {} -> True
+        _ -> False
+    straightPromptNode node = case node of
+        T_SimpleCommand _ _ [] -> True
+        T_Redirecting _ [] _ -> True
+        T_Pipeline _ [] [_] -> True
+        T_BraceGroup {} -> True
+        T_Annotation {} -> True
+        _ -> False
+
+    isPromptPipeline T_Pipeline {} = True
+    isPromptPipeline _ = False
+    adjacent index node = do
+        step <- Map.lookup (getId node) index
+        return (step, step)
+    reachingPieces wanted statement
+        | S.null wanted = S.empty
+        | Just (earlier, _) <- adjacent (zshPriorStatements params) statement
+        , not (opaquePromptWrite earlier) =
+            let found = S.intersection wanted (definitePieces earlier)
+            in S.union found $ reachingPieces (wanted `S.difference` found) earlier
+        | otherwise = S.empty
+
+    -- Calls may write into their caller's dynamic scope. An opaque write
+    -- between the piece and its use makes the earlier template uncertain.
+    opaquePromptWrite = any opaque . zshCurrentShellTokens
+    opaque T_SourceCommand {} = True
+    opaque (T_SimpleCommand _ _ words) = any mayWrite (zshNamedCommands words)
+    opaque _ = False
+    mayWrite (Nothing, _) = True
+    mayWrite (Just name, args) =
+        name `elem` ["eval", ".", "source"] || S.member name (definedNames params)
+            || name `elem` ["read", "getln", "vared"] && any (isNothing . getLiteralString) args
+
+    referencesInPiece (T_Assignment _ Assign _ [] (T_NormalWord _ [T_SingleQuoted _ text])) =
+        S.fromList $ zshDeferredParameterNames $ withoutOpenName text
+    referencesInPiece _ = S.empty
+    -- A later literal can extend a trailing unbraced name, as in "$piece"x.
+    withoutOpenName text = case span isVariableChar (reverse text) of
+        (_:_, '$':prefix) -> reverse prefix
+        _ -> text
+
+    definitePieces node = case node of
+        T_Pipeline _ [] [command] -> definitePieces command
+        T_Redirecting _ [] command -> definitePieces command
+        T_Annotation _ _ command -> definitePieces command
+        T_IfExpression _ arms otherwiseBody ->
+            foldl' S.intersection (piecesIn otherwiseBody) (map (piecesIn . snd) arms)
+        T_SimpleCommand _ bindings argv
+            | null argv || plainDeclaration argv ->
+                S.fromList [name | piece@(T_Assignment _ Assign name [] _) <- bindings ++ argv
+                                 , not $ S.null (referencesInPiece piece)]
+        _ -> S.empty
+    piecesIn = S.unions . map definitePieces
+    plainDeclaration (name:args) =
+        getLiteralString name `elem` [Just "local", Just "typeset", Just "declare"]
+            && all isPlainBinding args
+    plainDeclaration _ = False
+    isPlainBinding T_Assignment {} = True
+    isPlainBinding t = maybe False isVariableName (getLiteralString t)
+
+    copiedParameters node = case node of
+        T_DollarBraced _ _ body -> maybeToList $ plainParameter body
+        T_NormalWord _ parts -> copiedParts parts
+        T_DoubleQuoted _ parts -> copiedParts parts
+        T_DollarExpansion _ [T_Pipeline _ [] [T_Redirecting _ [] (T_SimpleCommand _ [] (cmd:fmt:args))]]
+            | getLiteralString cmd == Just "printf", not (S.member "printf" (definedNames params))
+            , Just format <- getLiteralString fmt
+            , Just fields@(_:_) <- printfStringFields format ->
+                copiedParts $ stringArguments (cycle fields) (takeWhile onePrintfArgument args)
+        _ -> []
+    plainParameter body = do
+        name <- getLiteralString body
+        guard $ isVariableName name
+        return name
+
+    copiedParts parts
+        | any (maybe False ("\\" `isSuffixOf`) . getLiteralString) parts = []
+        | otherwise = concatMap copiedParameters parts
+
+    -- Quoted "$@" or a split/array modifier can shift later argument slots.
+    -- Only follow arguments whose position in the format is established.
+    onePrintfArgument word = isJust (getLiteralString word) || case word of
+        T_NormalWord _ parts -> all fixedWordPart parts
+        _ -> False
+    fixedWordPart (T_DoubleQuoted _ parts) = all fixedQuotedPart parts
+    fixedWordPart part = isJust $ getLiteralString part
+    fixedQuotedPart (T_DollarBraced _ _ body) = isJust $ plainParameter body
+    fixedQuotedPart T_DollarArithmetic {} = True
+    fixedQuotedPart T_DollarExpansion {} = True
+    fixedQuotedPart T_Backticked {} = True
+    fixedQuotedPart part = isJust $ getLiteralString part
+
+    stringArguments (arity:fields) args = case drop (arity - 1) args of
+        value:rest -> value : stringArguments fields rest
+        [] -> []
+    stringArguments [] _ = []
+
+    -- Each supported field consumes its string and, for *, a width operand.
+    -- %% consumes nothing. Precision and other conversions can change data.
+    printfStringFields [] = Just []
+    printfStringFields ('%':'%':rest) = printfStringFields rest
+    printfStringFields ('%':rest) = case dropWhile (== '-') rest of
+        '*':'s':more -> (2:) <$> printfStringFields more
+        field | 's':more <- dropWhile (`elem` "0123456789") field ->
+            (1:) <$> printfStringFields more
+        _ -> Nothing
+    printfStringFields ('\\':c:rest) | c `elem` "abefnrtv" = printfStringFields rest
+    printfStringFields ('\\':_) = Nothing
+    printfStringFields (_:rest) = printfStringFields rest
 
     isOnlyPrintedLater t =
         case dropWhile isWord $ NE.toList $ getPath (parentMap params) t of
@@ -4779,7 +5026,7 @@ zshDeferredReads params root directReads =
         let (array, index) = span isVariableChar text
         '[':rest <- return index
         ']':expr <- return (reverse rest)
-        guard $ isVariableName array && isZshIndexedName params array && array `notElem` associativeArrays
+        guard $ isVariableName array && isZshIndexedNameAt params word array && array `notElem` associativeArrays
         return $ arithmeticNames (reverse expr)
     associativeArrays = getAssociativeArrays root
 
@@ -5193,9 +5440,9 @@ checkUnassignedReferences' includeGlobals params t = warnings
     isKey path =
         case path of
             child : parent@(TA_Variable _ name indices) : rest
-                | any (isSame child) indices -> not (isZshIndexedName params name) || isKey (parent : rest)
-            child : T_Assignment _ _ name indices _ : _
-                | any (isSame child) indices -> not $ isZshIndexedName params name
+                | any (isSame child) indices -> not (isZshIndexedNameAt params parent name) || isKey (parent : rest)
+            child : parent@(T_Assignment _ _ name indices _) : _
+                | any (isSame child) indices -> not $ isZshIndexedNameAt params parent name
             _ : parent : rest | isArithmetic parent -> isKey (parent : rest)
             _ -> False
     isSame a b = getId a == getId b

@@ -146,6 +146,7 @@ data Parameters = Parameters {
     -- The names that this script sets or declares as a whole, rather than
     -- only element by element as in arr[key]=value
     wholeAssignments   :: Set.Set String,
+    zshIndexedWholeAssignments :: Set.Set String,
     -- The names of functions and aliases that this script defines
     definedNames       :: Set.Set String,
     -- zsh: the names after the first one of the function definitions with
@@ -353,15 +354,10 @@ makeParameters spec = params
             [(name, [token]) | Assignment (_, token, name, _) <- variableFlow params]
             ++ [(name, [token]) | token@(T_Assignment _ _ name _ _) <- Map.elems (idMap params)],
         wholeAssignments =
-            let isElement t = case t of
-                    T_Assignment _ _ _ (_:_) _ -> True
-                    TA_Assignment _ _ lhs _ -> isElement lhs
-                    TA_Unary _ _ x -> isElement x
-                    TA_Variable _ _ (_:_) -> True
-                    -- ${name[key]:=value}
-                    T_DollarBraced _ _ l -> '[' `elem` takeWhile (`notElem` "=:") (concat $ oversimplify l)
-                    _ -> False
-            in Set.fromList [name | Assignment (_, t, name, _) <- variableFlow params, not $ isElement t],
+            Set.fromList [name | Assignment (_, t, name, _) <- variableFlow params, not $ isElementAssignment t],
+        zshIndexedWholeAssignments = Set.fromList
+            [name | Assignment (_, t, name, _) <- variableFlow params
+                  , not (isElementAssignment t || zshPreservesArrayType params t)],
         definedNames =
             let names t = case t of
                     T_Function _ _ _ name _ -> [name]
@@ -742,7 +738,7 @@ zshOptionChange on rawName =
   where
     knownOptions = ["shwordsplit", "globsubst", "ksharrays", "multios", "extendedglob", "localoptions",
                     "allexport", "errexit", "glob", "pipefail", "shoptionletters", "globassign", "equals",
-                    "unset", "posixbuiltins"]
+                    "unset", "posixbuiltins", "promptsubst"]
 
 zshChange on name = if on then ZshSetOption name else ZshUnsetOption name
 
@@ -1932,8 +1928,47 @@ getZshBracedReference s =
 -- associative array. Otherwise another file may declare it as one.
 isZshIndexedName :: Parameters -> String -> Bool
 isZshIndexedName params name =
-    name `Set.member` wholeAssignments params
+    Set.member name (zshIndexedWholeAssignments params)
         || name `elem` zshInternalVariables && name `notElem` zshAssociativeArrays
+
+-- A bare empty assignment or compound append preserves an associative binding.
+zshPreservesArrayType params t =
+    case Map.lookup (getId t) (parentMap params) of
+        Just (T_SimpleCommand _ _ []) -> case t of
+            T_Assignment _ Assign _ [] (T_Array _ []) -> True
+            T_Assignment _ Append _ [] T_Array {} -> True
+            _ -> False
+        _ -> False
+
+-- A bare initializer immediately after an explicit unset creates an indexed
+-- array. Use this evidence only at uses in the same straight-line list.
+isZshIndexedNameAt :: Parameters -> Token -> String -> Bool
+isZshIndexedNameAt params token name = isZshIndexedName params name || fromMaybe False (do
+    guard $ Set.member name (wholeAssignments params)
+    statement <- find isPipeline $ NE.toList $ getPath (parentMap params) token
+    initialized <- previous statement
+    [assignment@(T_Assignment _ _ assigned [] _)] <- assignments initialized
+    guard $ assigned == name && zshPreservesArrayType params assignment
+    removed <- previous initialized
+    T_Pipeline _ [] [T_Redirecting _ [] (T_SimpleCommand _ [] argv)] <- return removed
+    guard $ not $ Set.member "unset" (definedNames params)
+    return $ mapM getLiteralString argv `elem` [Just ["unset", name], Just ["unset", "--", name]])
+  where
+    previous statement = Map.lookup (getId statement) (zshPriorStatements params)
+    isPipeline T_Pipeline {} = True
+    isPipeline _ = False
+    assignments (T_Pipeline _ [] [T_Redirecting _ [] (T_SimpleCommand _ bindings [])]) = Just bindings
+    assignments _ = Nothing
+
+-- An assignment to one element: name[key]=value, (( name[i] = 1 )), ${name[key]:=value}
+isElementAssignment :: Token -> Bool
+isElementAssignment t = case t of
+    T_Assignment _ _ _ (_:_) _ -> True
+    TA_Assignment _ _ lhs _ -> isElementAssignment lhs
+    TA_Unary _ _ x -> isElementAssignment x
+    TA_Variable _ _ (_:_) -> True
+    T_DollarBraced _ _ l -> '[' `elem` takeWhile (`notElem` "=:") (concat $ oversimplify l)
+    _ -> False
 
 -- Variables modified by zsh-specific commands, or by bash commands that take
 -- different flags in zsh. Everything else is as in getModifiedVariables.

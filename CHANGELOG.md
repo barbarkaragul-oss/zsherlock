@@ -12,6 +12,29 @@
   of 1,500 bash/sh scripts, using the median of three runs
 
 ### Fixed
+- zsh: a bare `name=()` or `name+=(...)` no longer counts as a sign that
+  `name` is an indexed array, since zsh keeps an associative array's type
+  through both. So `h=(); h[$line]=1` no longer gets SC2004 when nothing else
+  in the file shows that `h` is indexed (it may be declared with `typeset -A`
+  elsewhere, and there `h[line]` is another key). The same evidence decides
+  whether a subscript is a key or reads a variable for SC2154 and SC2034.
+  `typeset -a`, `local -a h=()`, a bare `h=()` right after `unset h` (for the
+  uses that follow it in the same list), and other whole assignments still
+  count, the last ones as a heuristic
+- zsh: a variable read in a single-quoted piece that is copied into a prompt,
+  as in `main='${smiley} >'` and `PROMPT=$(printf '%s' "$main")`, no longer
+  gets SC2034: zsh expands `$smiley` each time it shows the prompt. Only when
+  PROMPT_SUBST is on (set in the file, or a file without #! that inherits it),
+  the piece is set before the prompt in the same list, with no `eval`,
+  `source`, call of the file's own functions or `read` into a computed name in
+  between, the prompt copies it plainly (`"$main"`, or as the string of a
+  `printf` field like `%s`, `%-20s` or `%*s`, whose `*` takes its own width
+  argument), and nothing later replaces or unsets the prompt or the names.
+  One hop only
+- zsh: a command substitution in the word of a here-string, as in
+  `sed 's/x//' <<< $(cmd)`, no longer gets SC2046: zsh neither splits nor
+  globs that word, even with `shwordsplit` or `globsubst` on or under
+  `emulate sh` or `ksh`
 - zsh: `$(echo $x)` that is a whole word in a list of words (the arguments of a
   command, an array, `for` or `select`) no longer gets SC2116 when `$x` is a
   plain string: native zsh splits the output of the command substitution but
