@@ -12,6 +12,20 @@
   of 1,500 bash/sh scripts, using the median of three runs
 
 ### Fixed
+- zsh: `name=()` and `name+=(...)` no longer count as signs that `name` is an
+  indexed array, since zsh keeps an associative array's type through both. So
+  `h=(); h[$line]=1` no longer gets SC2004 when nothing else in the file shows
+  that `h` is indexed (it may be declared with `typeset -A` elsewhere, and
+  there `h[line]` is another key). `typeset -a`, `local -a h=()` and any other
+  assignment of the whole array still count
+- zsh: a variable read in a single-quoted piece that a prompt is built from,
+  as in `main='${smiley} >'` and `PROMPT=$(printf '%s' "$main")`, no longer
+  gets SC2034: zsh expands `$smiley` each time it shows the prompt, with
+  PROMPT_SUBST
+- zsh: a command substitution in the word of a here-string, as in
+  `sed 's/x//' <<< $(cmd)`, no longer gets SC2046: zsh neither splits nor
+  globs that word, even with `shwordsplit` or `globsubst` on or under
+  `emulate sh`
 - zsh: `$(echo $x)` that is a whole word in a list of words (the arguments of a
   command, an array, `for` or `select`) no longer gets SC2116 when `$x` is a
   plain string: native zsh splits the output of the command substitution but
