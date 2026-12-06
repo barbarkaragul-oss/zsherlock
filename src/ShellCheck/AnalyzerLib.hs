@@ -146,6 +146,7 @@ data Parameters = Parameters {
     -- The names that this script sets or declares as a whole, rather than
     -- only element by element as in arr[key]=value
     wholeAssignments   :: Set.Set String,
+    zshIndexedWholeAssignments :: Set.Set String,
     -- The names of functions and aliases that this script defines
     definedNames       :: Set.Set String,
     -- zsh: the names after the first one of the function definitions with
@@ -354,6 +355,9 @@ makeParameters spec = params
             ++ [(name, [token]) | token@(T_Assignment _ _ name _ _) <- Map.elems (idMap params)],
         wholeAssignments =
             Set.fromList [name | Assignment (_, t, name, _) <- variableFlow params, not $ isElementAssignment t],
+        zshIndexedWholeAssignments = Set.fromList
+            [name | Assignment (_, t, name, _) <- variableFlow params
+                  , not (isElementAssignment t || zshPreservesArrayType params t)],
         definedNames =
             let names t = case t of
                     T_Function _ _ _ name _ -> [name]
@@ -734,7 +738,7 @@ zshOptionChange on rawName =
   where
     knownOptions = ["shwordsplit", "globsubst", "ksharrays", "multios", "extendedglob", "localoptions",
                     "allexport", "errexit", "glob", "pipefail", "shoptionletters", "globassign", "equals",
-                    "unset", "posixbuiltins"]
+                    "unset", "posixbuiltins", "promptsubst"]
 
 zshChange on name = if on then ZshSetOption name else ZshUnsetOption name
 
@@ -1924,22 +1928,37 @@ getZshBracedReference s =
 -- associative array. Otherwise another file may declare it as one.
 isZshIndexedName :: Parameters -> String -> Bool
 isZshIndexedName params name =
-    name `Set.member` wholeAssignments params && not onlyEmptiedOrAppended
+    Set.member name (zshIndexedWholeAssignments params)
         || name `elem` zshInternalVariables && name `notElem` zshAssociativeArrays
+
+-- A bare empty assignment or compound append preserves an associative binding.
+zshPreservesArrayType params t =
+    case Map.lookup (getId t) (parentMap params) of
+        Just (T_SimpleCommand _ _ []) -> case t of
+            T_Assignment _ Assign _ [] (T_Array _ []) -> True
+            T_Assignment _ Append _ [] T_Array {} -> True
+            _ -> False
+        _ -> False
+
+-- A bare initializer immediately after an explicit unset creates an indexed
+-- array. Use this evidence only at uses in the same straight-line list.
+isZshIndexedNameAt :: Parameters -> Token -> String -> Bool
+isZshIndexedNameAt params token name = isZshIndexedName params name || fromMaybe False (do
+    guard $ Set.member name (wholeAssignments params)
+    statement <- find isPipeline $ NE.toList $ getPath (parentMap params) token
+    initialized <- previous statement
+    [assignment@(T_Assignment _ _ assigned [] _)] <- assignments initialized
+    guard $ assigned == name && zshPreservesArrayType params assignment
+    removed <- previous initialized
+    T_Pipeline _ [] [T_Redirecting _ [] (T_SimpleCommand _ [] argv)] <- return removed
+    guard $ not $ Set.member "unset" (definedNames params)
+    return $ mapM getLiteralString argv `elem` [Just ["unset", name], Just ["unset", "--", name]])
   where
-    -- zsh keeps an associative array's type through name=() and name+=(k v),
-    -- so a name that is set as a whole only in these ways may still be one,
-    -- declared with typeset -A in another file
-    onlyEmptiedOrAppended =
-        all (\t -> keepsType t || isElementAssignment t) $ Map.findWithDefault [] name (zshAssignmentSites params)
-    -- only a bare assignment: in `local -a name=()` the -a makes it indexed
-    keepsType t = isBare t && case t of
-        T_Assignment _ Assign _ [] (T_Array _ []) -> True
-        T_Assignment _ Append _ [] T_Array {} -> True
-        _ -> False
-    isBare t = case Map.lookup (getId t) (parentMap params) of
-        Just (T_SimpleCommand _ _ []) -> True
-        _ -> False
+    previous statement = Map.lookup (getId statement) (zshPriorStatements params)
+    isPipeline T_Pipeline {} = True
+    isPipeline _ = False
+    assignments (T_Pipeline _ [] [T_Redirecting _ [] (T_SimpleCommand _ bindings [])]) = Just bindings
+    assignments _ = Nothing
 
 -- An assignment to one element: name[key]=value, (( name[i] = 1 )), ${name[key]:=value}
 isElementAssignment :: Token -> Bool
