@@ -3850,6 +3850,31 @@ prop_checkUnusedZshPromptPieceWidth = verifyNotTree checkUnusedAssignments
     "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nleft='${smiley} >'\nPROMPT=$(printf '%*s\\r%s' \"(( $COLUMNS ))\" \"$right\" \"$left\")"
 prop_checkUnusedZshPromptPieceFar = verifyNotTree checkUnusedAssignments $
     "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='${smiley} >'\n" ++ concat (replicate 20 ": x\n") ++ "PROMPT=\"$main\""
+prop_checkUnusedZshPromptPiecePrintfWidths = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='${smiley} >'\nPROMPT=$(printf '%-20s%05s' \"$main\" \"$main\")"
+prop_checkUnusedZshPromptPieceWidthOnly = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='${smiley} >'\nPROMPT=$(printf '%*s' \"$main\" literal)"
+prop_checkUnusedZshPromptPieceWidthRepeats = verifyNotTree checkUnusedAssignments
+    "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='${smiley} >'\nPROMPT=$(printf '%*s' 4 \"$main\" 8 \"$main\")"
+prop_checkUnusedZshPromptPieceWidthArray = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='${smiley} >'\nwidth_and_text=(4 plain)\nPROMPT=$(printf '%*s' \"${width_and_text[@]}\" \"$main\")"
+prop_checkUnusedZshPromptPieceInvalidFormat = all (verifyCodesTree checkUnusedAssignments [2034] . script) ["%.1s", "%2-s"]
+  where
+    script fmt = "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='${smiley} >'\nPROMPT=$(printf '" ++ fmt ++ "' \"$main\")"
+prop_checkUnusedZshPromptPieceEscapedCopy = all (verifyCodesTree checkUnusedAssignments [2034] . script) [
+    "'\\'\"$main\"",
+    "$(printf '%s%3s' '\\' \"$main\")"]
+  where
+    script value = "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='${smiley} >'\nPROMPT=" ++ value
+prop_checkUnusedZshPromptPieceJoinedName = verifyCodesTree checkUnusedAssignments [2034]
+    "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='$smiley'\nPROMPT=$(printf '%1sX' \"$main\")"
+prop_checkUnusedZshPromptPieceFarOpaqueWrite = all (verifyCodesTree checkUnusedAssignments [2034] . script) [
+    "eval 'main=plain'\nPROMPT=\"$main\"",
+    "dest=main\nread -r \"$dest\" <<< plain\nPROMPT=\"$main\"",
+    "PROMPT=\"$main\"\neval 'PS1=plain'"]
+  where
+    script tail = "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='${smiley} >'\n"
+        ++ concat (replicate 20 ": x\n") ++ tail
 prop_checkUnusedZshPromptPieceTwice = verifyNotTree checkUnusedAssignments
     "#!/bin/zsh\nsetopt promptsubst\nsmiley=x\nmain='${smiley} >'\nprint -r -- \"$main\"\nPS1=\"$main\""
 prop_checkUnusedZshPromptPiecePrecmd = verifyNotTree checkUnusedAssignments
@@ -4650,12 +4675,14 @@ zshDeferredReads params root directReads =
     promptPieceReads = do
         ((_, slot), [assignment@(T_Assignment _ Assign _ [] value)]) <- Map.assocs promptWrites
         guard $ promptCanSubstitute && not (mayUnsetAny || S.member slot unsetPromptSlots)
-        guard $ all straightPromptNode $ takeWhile (not . promptScope) $
-            NE.tail $ getPath (parentMap params) assignment
-        let earlier = zshPriorCommands params assignment
-        let copied = S.fromList (copiedParameters value)
-        piece <- S.toList $ S.intersection copied (S.unions $ map definitePieces earlier)
-        guard $ not (S.member piece unsetPieces)
+        let path = takeWhile (not . promptScope) $ NE.tail $ getPath (parentMap params) assignment
+        guard $ all straightPromptNode path
+        statement <- maybeToList $ find isPromptPipeline path
+        let copied = S.fromList (copiedParameters value) `S.difference` unsetPieces
+        let laterChanges = any opaquePromptWrite $
+                unfoldr (adjacent (zshNextStatements params)) statement
+        piece <- S.toList $ reachingPieces copied statement
+        guard $ not laterChanges
         name <- S.toList $ Map.findWithDefault S.empty piece pieceReads
         guard $ not (S.member name scopedWrites || S.member name unsetPieces)
         return name
@@ -4707,9 +4734,37 @@ zshDeferredReads params root directReads =
         T_Annotation {} -> True
         _ -> False
 
+    isPromptPipeline T_Pipeline {} = True
+    isPromptPipeline _ = False
+    adjacent index node = do
+        step <- Map.lookup (getId node) index
+        return (step, step)
+    reachingPieces wanted statement
+        | S.null wanted = S.empty
+        | Just (earlier, _) <- adjacent (zshPriorStatements params) statement
+        , not (opaquePromptWrite earlier) =
+            let found = S.intersection wanted (definitePieces earlier)
+            in S.union found $ reachingPieces (wanted `S.difference` found) earlier
+        | otherwise = S.empty
+
+    -- Calls may write into their caller's dynamic scope. An opaque write
+    -- between the piece and its use makes the earlier template uncertain.
+    opaquePromptWrite = any opaque . zshCurrentShellTokens
+    opaque T_SourceCommand {} = True
+    opaque (T_SimpleCommand _ _ words) = any mayWrite (zshNamedCommands words)
+    opaque _ = False
+    mayWrite (Nothing, _) = True
+    mayWrite (Just name, args) =
+        name `elem` ["eval", ".", "source"] || S.member name (definedNames params)
+            || name `elem` ["read", "getln", "vared"] && any (isNothing . getLiteralString) args
+
     referencesInPiece (T_Assignment _ Assign _ [] (T_NormalWord _ [T_SingleQuoted _ text])) =
-        S.fromList $ zshDeferredParameterNames text
+        S.fromList $ zshDeferredParameterNames $ withoutOpenName text
     referencesInPiece _ = S.empty
+    -- A later literal can extend a trailing unbraced name, as in "$piece"x.
+    withoutOpenName text = case span isVariableChar (reverse text) of
+        (_:_, '$':prefix) -> reverse prefix
+        _ -> text
 
     definitePieces node = case node of
         T_Pipeline _ [] [command] -> definitePieces command
@@ -4731,22 +4786,54 @@ zshDeferredReads params root directReads =
     isPlainBinding t = maybe False isVariableName (getLiteralString t)
 
     copiedParameters node = case node of
-        T_DollarBraced _ _ body -> [name | Just name <- [getLiteralString body], isVariableName name]
-        T_NormalWord _ parts -> concatMap copiedParameters parts
-        T_DoubleQuoted _ parts -> concatMap copiedParameters parts
+        T_DollarBraced _ _ body -> maybeToList $ plainParameter body
+        T_NormalWord _ parts -> copiedParts parts
+        T_DoubleQuoted _ parts -> copiedParts parts
         T_DollarExpansion _ [T_Pipeline _ [] [T_Redirecting _ [] (T_SimpleCommand _ [] (cmd:fmt:args))]]
             | getLiteralString cmd == Just "printf", not (S.member "printf" (definedNames params))
-            , Just format <- getLiteralString fmt, copiesStrings False format ->
-                concatMap copiedParameters args
+            , Just format <- getLiteralString fmt
+            , Just fields@(_:_) <- printfStringFields format ->
+                copiedParts $ stringArguments (cycle fields) (takeWhile onePrintfArgument args)
         _ -> []
-    copiesStrings _ ('%':'s':rest) = copiesStrings True rest
-    copiesStrings seen ('%':'%':rest) = copiesStrings seen rest
-    -- a width or flags only pad the string, as in %*s or %-20s
-    copiesStrings _ ('%':rest) | (_, 's':more) <- span (`elem` "-*0123456789") rest = copiesStrings True more
-    copiesStrings _ ('%':_) = False
-    copiesStrings _ ('\\':'c':_) = False
-    copiesStrings seen (_:rest) = copiesStrings seen rest
-    copiesStrings seen [] = seen
+    plainParameter body = do
+        name <- getLiteralString body
+        guard $ isVariableName name
+        return name
+
+    copiedParts parts
+        | any (maybe False ("\\" `isSuffixOf`) . getLiteralString) parts = []
+        | otherwise = concatMap copiedParameters parts
+
+    -- Quoted "$@" or a split/array modifier can shift later argument slots.
+    -- Only follow arguments whose position in the format is established.
+    onePrintfArgument word = isJust (getLiteralString word) || case word of
+        T_NormalWord _ parts -> all fixedWordPart parts
+        _ -> False
+    fixedWordPart (T_DoubleQuoted _ parts) = all fixedQuotedPart parts
+    fixedWordPart part = isJust $ getLiteralString part
+    fixedQuotedPart (T_DollarBraced _ _ body) = isJust $ plainParameter body
+    fixedQuotedPart T_DollarArithmetic {} = True
+    fixedQuotedPart T_DollarExpansion {} = True
+    fixedQuotedPart T_Backticked {} = True
+    fixedQuotedPart part = isJust $ getLiteralString part
+
+    stringArguments (arity:fields) args = case drop (arity - 1) args of
+        value:rest -> value : stringArguments fields rest
+        [] -> []
+    stringArguments [] _ = []
+
+    -- Each supported field consumes its string and, for *, a width operand.
+    -- %% consumes nothing. Precision and other conversions can change data.
+    printfStringFields [] = Just []
+    printfStringFields ('%':'%':rest) = printfStringFields rest
+    printfStringFields ('%':rest) = case dropWhile (== '-') rest of
+        '*':'s':more -> (2:) <$> printfStringFields more
+        field | 's':more <- dropWhile (`elem` "0123456789") field ->
+            (1:) <$> printfStringFields more
+        _ -> Nothing
+    printfStringFields ('\\':c:rest) | c `elem` "abefnrtv" = printfStringFields rest
+    printfStringFields ('\\':_) = Nothing
+    printfStringFields (_:rest) = printfStringFields rest
 
     isOnlyPrintedLater t =
         case dropWhile isWord $ NE.toList $ getPath (parentMap params) t of
