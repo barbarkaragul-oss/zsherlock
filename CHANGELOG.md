@@ -25,9 +25,12 @@
   as in `main='${smiley} >'` and `PROMPT=$(printf '%s' "$main")`, no longer
   gets SC2034: zsh expands `$smiley` each time it shows the prompt. Only when
   PROMPT_SUBST is on (set in the file, or a file without #! that inherits it),
-  the piece is set before the prompt in the same list, the prompt copies it
-  plainly (`"$main"`, or `printf` with `%s`), and nothing later replaces or
-  unsets the prompt or the names. One hop only
+  the piece is set before the prompt in the same list, with no `eval`,
+  `source`, call of the file's own functions or `read` into a computed name in
+  between, the prompt copies it plainly (`"$main"`, or as the string of a
+  `printf` field like `%s`, `%-20s` or `%*s`, whose `*` takes its own width
+  argument), and nothing later replaces or unsets the prompt or the names.
+  One hop only
 - zsh: a command substitution in the word of a here-string, as in
   `sed 's/x//' <<< $(cmd)`, no longer gets SC2046: zsh neither splits nor
   globs that word, even with `shwordsplit` or `globsubst` on or under
