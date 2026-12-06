@@ -869,6 +869,8 @@ prop_checkUnquotedExpansions13 = verify checkUnquotedExpansions "#!/bin/bash\nco
 prop_checkUnquotedExpansions14 = verify checkUnquotedExpansions "#!/bin/zsh\nsetopt globsubst\ncompadd $(cmd)"
 prop_checkUnquotedExpansions15 = verify checkUnquotedExpansions "#!/bin/zsh\necho compadd $(cmd)"
 prop_checkUnquotedExpansions16 = verify checkUnquotedExpansions "#!/bin/zsh\nrm $(cmd)"
+prop_checkUnquotedExpansionsZshHereString = verifyNot checkUnquotedExpansions "#!/bin/zsh\ngp=$(sed 's/[()]//g' <<< `git_info`)\nsetopt shwordsplit globsubst\ncat <<< x$(cmd)"
+prop_checkUnquotedExpansionsZshHereStringArg = verify checkUnquotedExpansions "#!/bin/zsh\ncat $(cmd) <<< x"
 prop_checkUnquotedExpansionsZshCompletionArray = verifyNot checkUnquotedExpansions
     "#!/bin/zsh\nset -A \"$array_name\" $(_call_program modules list-modules)"
 prop_checkUnquotedExpansionsZshCompletionArrayName = verify checkUnquotedExpansions
@@ -888,8 +890,17 @@ checkUnquotedExpansions params =
     check _ = return ()
     tree = parentMap params
     examine t contents =
-        unless (null contents || shouldBeSplit t || isQuoteFree (shellType params) tree t || usedAsCommandName tree t || isZshCompletionWords t || isZshCompletionArrayData t) $
+        unless (null contents || shouldBeSplit t || isQuoteFree (shellType params) tree t || usedAsCommandName tree t || isZshCompletionWords t || isZshCompletionArrayData t || isZshHereStringWord t) $
             warn (getId t) 2046 "Quote this to prevent word splitting."
+
+    -- zsh neither splits nor globs the word of a here-string, as in
+    -- sed 's/x//' <<< $(cmd), even with shwordsplit or globsubst on
+    isZshHereStringWord t = shellType params == Zsh &&
+        case dropWhile isNormalWord (NE.tail $ getPath tree t) of
+            T_HereString {} : _ -> True
+            _ -> False
+    isNormalWord T_NormalWord {} = True
+    isNormalWord _ = False
 
     shouldBeSplit t =
         getCommandNameFromExpansion t `elem` [Just "seq", Just "pgrep"]
@@ -2342,6 +2353,12 @@ prop_checkArithmeticDerefZsh4 = verify checkArithmeticDeref "#!/bin/zsh\na=(1 2)
 prop_checkArithmeticDerefZsh5 = verify checkArithmeticDeref "#!/bin/zsh\ntypeset -a a; a[$i]=1"
 prop_checkArithmeticDerefZsh6 = verify checkArithmeticDeref "#!/bin/zsh\n(( words[$i] ))"
 prop_checkArithmeticDerefZsh7 = verify checkArithmeticDeref "#!/bin/zsh\nb=1; (( ZINIT[x] + $b ))"
+prop_checkArithmeticDerefZshEmptied = verifyNot checkArithmeticDeref "#!/bin/zsh\nf() { local line; h=(); for line in a; do h[$line]=1; done; }"
+prop_checkArithmeticDerefZshEmptied2 = verifyNot checkArithmeticDeref "#!/bin/zsh\nlocal -a f; h=(); h[$f[1]]=$f[2]"
+prop_checkArithmeticDerefZshAppended = verifyNot checkArithmeticDeref "#!/bin/zsh\nh=(); h+=(k v); h[$k]=1"
+prop_checkArithmeticDerefZshEmptiedThenSet = verify checkArithmeticDeref "#!/bin/zsh\nh=(); h=(a b); h[$i]=1"
+prop_checkArithmeticDerefZshEmptiedIndexed = verify checkArithmeticDeref "#!/bin/zsh\nlocal -a h; h=(); h[$i]=1"
+prop_checkArithmeticDerefZshDeclaredEmpty = verify checkArithmeticDeref "#!/bin/zsh\nlocal -a h=(); h[$i]=1"
 checkArithmeticDeref params t@(TA_Expansion _ [T_DollarBraced id _ l]) =
     unless (isException (concat $ oversimplify l) || isZshOutputBase || isZshPart) getWarning
   where
@@ -3817,6 +3834,10 @@ checkFunctionsUsedExternally params t =
 
 prop_checkUnusedZsh1 = verifyNotTree checkUnusedAssignments "#!/bin/zsh\nPROMPT='%~ '; BUFFER=x; local match mbegin mend; TMPPREFIX=/tmp/x"
 prop_checkUnusedZsh2 = verifyNotTree checkUnusedAssignments "#!/bin/zsh\nbranch=x; RPROMPT='$branch'"
+prop_checkUnusedZshPromptPiece = verifyNotTree checkUnusedAssignments "#!/bin/zsh\nsmiley=x\nlocal main='${smiley} >'\nPROMPT=$(printf '%s' \"${main}\")"
+prop_checkUnusedZshPromptPieceIf = verifyNotTree checkUnusedAssignments "#!/bin/zsh\np=x\nif true; then local left='[${p}]'; else local left='${p}'; fi\nPROMPT=\"$left \""
+prop_checkUnusedZshPromptPieceEcho = verifyTree checkUnusedAssignments "#!/bin/zsh\nsmiley=x\nmain='${smiley} >'\necho \"$main\""
+prop_checkUnusedZshPromptPieceTwice = verifyNotTree checkUnusedAssignments "#!/bin/zsh\nsmiley=x\nmain='${smiley} >'\nother='${smiley}'\nPROMPT=\"$main\"; echo \"$other\""
 prop_checkUnusedZsh3 = verifyNotTree checkUnusedAssignments "#!/bin/zsh\nlines=x; print -l ${(f)lines}"
 prop_checkUnusedZsh4 = verifyTree checkUnusedAssignments "#!/bin/bash\nBUFFER=x"
 prop_checkUnassignedZshSpec1 = verifyNotTree checkUnassignedReferences "#!/bin/zsh\n_alternative 'a:b:{compadd \"$expl[@]\" $later}'"
@@ -4521,7 +4542,7 @@ zshDeferredReads params root directReads =
     -- code, what's printed right away is shown as it is, the specs of
     -- completion functions are read above, and the $name in code for awk and
     -- the like isn't the shell's.
-    readsAt t@(T_SingleQuoted _ s) = laterReads t s
+    readsAt t@(T_SingleQuoted _ s) = laterReads t s ++ promptPieceReads t s
     readsAt t@(T_DollarSingleQuoted _ s) = laterReads t s
     readsAt t@(T_DoubleQuoted _ parts)
         | any hasDollar parts = laterReads t $ concatMap literalPart parts
@@ -4587,6 +4608,19 @@ zshDeferredReads params root directReads =
                 _ -> False
     exclusionPrefix = mkRegex "^\\$\\{[a-zA-Z_][a-zA-Z_0-9]*\\[[^]]+\\]\\}\\(-"
     isDisplayText t = isPrinted t || isOnlyPrintedLater t
+
+    -- A single-quoted piece that a prompt is built from, as in main='${smiley} >'
+    -- and PROMPT=$(printf '%s' "$main"): zsh expands $smiley each time it
+    -- shows the prompt, with PROMPT_SUBST
+    promptPieceReads t s =
+        case dropWhile isWord $ NE.toList $ getPath (parentMap params) t of
+            T_Assignment _ _ name [] _ : _ | S.member name promptPieces -> zshDeferredParameterNames s
+            _ -> []
+    promptPieces = S.fromList
+        [ getBracedReference (concat $ oversimplify l)
+        | T_Assignment _ _ prompt [] value <- tokens
+        , prompt `elem` ["PS1", "PROMPT", "RPROMPT", "RPS1", "PROMPT2", "PROMPT3", "PROMPT4", "RPROMPT2", "RPS2", "SPROMPT"]
+        , T_DollarBraced _ _ l <- execWriter $ doAnalysis (tell . (:[])) value ]
 
     isOnlyPrintedLater t =
         case dropWhile isWord $ NE.toList $ getPath (parentMap params) t of

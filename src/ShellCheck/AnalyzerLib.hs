@@ -353,15 +353,7 @@ makeParameters spec = params
             [(name, [token]) | Assignment (_, token, name, _) <- variableFlow params]
             ++ [(name, [token]) | token@(T_Assignment _ _ name _ _) <- Map.elems (idMap params)],
         wholeAssignments =
-            let isElement t = case t of
-                    T_Assignment _ _ _ (_:_) _ -> True
-                    TA_Assignment _ _ lhs _ -> isElement lhs
-                    TA_Unary _ _ x -> isElement x
-                    TA_Variable _ _ (_:_) -> True
-                    -- ${name[key]:=value}
-                    T_DollarBraced _ _ l -> '[' `elem` takeWhile (`notElem` "=:") (concat $ oversimplify l)
-                    _ -> False
-            in Set.fromList [name | Assignment (_, t, name, _) <- variableFlow params, not $ isElement t],
+            Set.fromList [name | Assignment (_, t, name, _) <- variableFlow params, not $ isElementAssignment t],
         definedNames =
             let names t = case t of
                     T_Function _ _ _ name _ -> [name]
@@ -1932,8 +1924,32 @@ getZshBracedReference s =
 -- associative array. Otherwise another file may declare it as one.
 isZshIndexedName :: Parameters -> String -> Bool
 isZshIndexedName params name =
-    name `Set.member` wholeAssignments params
+    name `Set.member` wholeAssignments params && not onlyEmptiedOrAppended
         || name `elem` zshInternalVariables && name `notElem` zshAssociativeArrays
+  where
+    -- zsh keeps an associative array's type through name=() and name+=(k v),
+    -- so a name that is set as a whole only in these ways may still be one,
+    -- declared with typeset -A in another file
+    onlyEmptiedOrAppended =
+        all (\t -> keepsType t || isElementAssignment t) $ Map.findWithDefault [] name (zshAssignmentSites params)
+    -- only a bare assignment: in `local -a name=()` the -a makes it indexed
+    keepsType t = isBare t && case t of
+        T_Assignment _ Assign _ [] (T_Array _ []) -> True
+        T_Assignment _ Append _ [] T_Array {} -> True
+        _ -> False
+    isBare t = case Map.lookup (getId t) (parentMap params) of
+        Just (T_SimpleCommand _ _ []) -> True
+        _ -> False
+
+-- An assignment to one element: name[key]=value, (( name[i] = 1 )), ${name[key]:=value}
+isElementAssignment :: Token -> Bool
+isElementAssignment t = case t of
+    T_Assignment _ _ _ (_:_) _ -> True
+    TA_Assignment _ _ lhs _ -> isElementAssignment lhs
+    TA_Unary _ _ x -> isElementAssignment x
+    TA_Variable _ _ (_:_) -> True
+    T_DollarBraced _ _ l -> '[' `elem` takeWhile (`notElem` "=:") (concat $ oversimplify l)
+    _ -> False
 
 -- Variables modified by zsh-specific commands, or by bash commands that take
 -- different flags in zsh. Everything else is as in getModifiedVariables.
