@@ -41,9 +41,9 @@ archive that it builds (GitHub's source code archives have none). With the
 [GitHub CLI](https://cli.github.com/), this checks that a file was built by this repository's
 release workflow, on GitHub's own runners, for the tag that its name gives:
 
-    gh attestation verify zsherlock-v0.4.0.linux.x86_64.tar.xz -R barbarkaragul-oss/zsherlock \
+    gh attestation verify zsherlock-v1.0.0.linux.x86_64.tar.xz -R barbarkaragul-oss/zsherlock \
         --signer-workflow barbarkaragul-oss/zsherlock/.github/workflows/build.yml \
-        --source-ref refs/tags/v0.4.0 --deny-self-hosted-runners
+        --source-ref refs/tags/v1.0.0 --deny-self-hosted-runners
 
 With `-R` alone it checks only that a workflow of this repository built the file.
 `--source-ref` checks the tag that the build ran for. The attestation also records the
@@ -91,7 +91,7 @@ anything at or above the severity it is given (`-S`, all of them by default).
 
     steps:
       - uses: actions/checkout@v7
-      - uses: barbarkaragul-oss/zsherlock@v0.4.0
+      - uses: barbarkaragul-oss/zsherlock@v1.0.0
         with:
           args: -S warning
 
@@ -105,14 +105,14 @@ The inputs, all optional:
   line breaks. The action gives zsherlock the files and the output format, so `args` cannot
   name files or hold `--files-from`, `--version`, `--help` or `--list-optional`.
   `SHELLCHECK_OPTS` is not used.
-- `version`: the release to run, by default the action's own: `@v0.4.0` runs v0.4.0.
+- `version`: the release to run, by default the action's own: `@v1.0.0` runs v1.0.0.
 - `verify-provenance`: `true` by default. The check needs the GitHub CLI, which GitHub's
   runners have; set it to `false` on a runner without it.
 
 The output `files-checked` is the number of files checked. Where there are many warnings,
 GitHub shows only some of them as annotations; the step's log lists them all. To be sure
 that a later change to the tag cannot change the action, give its full commit instead of
-`v0.4.0`, as this repository does with the actions it uses.
+`v1.0.0`, as this repository does with the actions it uses.
 
 On a Windows runner, Git checks text files out with CRLF line endings unless the
 repository's `.gitattributes` says otherwise, and zsherlock, like ShellCheck, reports each
@@ -128,7 +128,7 @@ that zsherlock checks as zsh, found by the same rules as the GitHub Action's sea
 
     repos:
       - repo: https://github.com/barbarkaragul-oss/zsherlock
-        rev: v0.4.0
+        rev: v1.0.0
         hooks:
           - id: zsherlock
             args: [-S, warning, --]
@@ -163,9 +163,10 @@ bash/sh files. `zsh-eval/run.sh` reproduces the parse, output and speed figures,
 | zsh's own tests, cut into chunks the way zsh's test runner does | of the 2,876 chunks zsh 5.9 accepts, 2,864 get no syntax error |
 | bash/sh output with every optional check on, compared with ShellCheck v0.12.0 | identical on 9,218 of 9,221 files; the other 3 only list zsh among the supported shells in SC1008 |
 | false alarms among random zsh warnings of v0.2.1 | 33% (main corpus), 47% (the other projects), 32.5% and 37.5% (34 new projects, by each of the two reviewers) |
-| false alarms among those of them that are still given | 4.5%, 11.1%, 3.9% and 6.2%; the rules were written from these corpora, so the share on projects that nobody has read is higher and will be measured for v1.0 |
-| wall time on a fixed sample of 1,500 bash/sh files, side by side with ShellCheck v0.12.0 | 40% less, the median of three runs |
-| peak memory on the heaviest zsh files, zinit.zsh and p10k.zsh | 197 MB and 447 MB |
+| false alarms among those of them that are still given | 4.5%, 11.1%, 3.9% and 6.2%; the rules were written from these corpora, so the share on projects that nobody has read is higher (next row) |
+| false alarms among 200 random zsh warnings on 39 projects that nobody had read (set I, the last fresh set) | 4.0% by each of the two reviewers (8 of 200; 95% interval 2.0-7.7%) |
+| wall time on a fixed sample of 1,500 bash/sh files, side by side with ShellCheck v0.12.0 | about 35% less, the median of three runs |
+| peak memory on the heaviest zsh files, zinit.zsh and p10k.zsh | 198 MB and 447 MB |
 
 The false-alarm figures come from labelling random samples by hand, not from the command.
 Two reviewers labelled each sample without seeing each other's labels (Claude and Codex, both
@@ -175,8 +176,11 @@ source. The rules were written by looking at these corpora. For a fair measure,
 them, at fixed commits, and split into two halves. Half A (34 projects with zsh files) was
 labelled by both reviewers, for v0.2.1 and for the first rules, which were frozen before anyone
 had read it (26.0% and 32.6% false), and only then used for more rules. Half B was opened for
-v0.4.0: 17.0% false. Each fresh set after it is chosen by the same rule from projects that
-nobody has read, and v1.0 waits for one under 10%.
+v0.4.0: 17.0% false. Each fresh set after it (E to I) was chosen by the same rule from projects
+that nobody had read, measured, and only then used for more rules: E 14.5%, F 7.0%, G 10.6%,
+H 14.5%. The last, set I (the 39 projects left), was measured with v1.0's analyzer: each
+reviewer labelled 8 of its 200 warnings false, 4.0% (95% interval 2.0-7.7%), all from two
+projects.
 
 ### On adios-404's corpus
 

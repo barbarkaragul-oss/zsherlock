@@ -1,4 +1,16 @@
-## Unreleased
+## zsherlock v1.0.0
+The first release whose false alarms were measured under 10% on zsh code that
+nobody had read: projects chosen by a fixed rule, with 200 random warnings
+labelled by Claude and Codex without seeing each other's labels. Built on
+ShellCheck v0.12.0, with the same bash and sh output on 9,218 of 9,221 files.
+Written by Claude and Codex, reviewed by each other and by Gemini Code
+Assist, with the maintainer's approval at each step.
+
+False alarms among the 200 warnings of each fresh set:
+- Set I, the 39 projects left, with this release: 4.0% (8 of 200) by the
+  labels of each, 95% interval 2.0-7.7%. All 8 come from two projects
+- The sets before it, each with the analyzer of its day and then used to
+  find the fixes below: E 14.5%, F 7.0%, G 10.6%, H 14.5%
 
 ### Changed
 - Built on ShellCheck v0.12.0 (`434aefb`) instead of `29055e4`. Since then,
@@ -8,7 +20,7 @@
   For zsh, SC2337 asks zsherlock's own reading of the options in effect there
 - With every optional check on, the bash/sh output matches ShellCheck v0.12.0
   on 9,218 of 9,221 files; the other 3 list zsh among the supported shells in
-  SC1008. About 40% less wall time than ShellCheck v0.12.0 on the fixed sample
+  SC1008. About 35% less wall time than ShellCheck v0.12.0 on the fixed sample
   of 1,500 bash/sh scripts, using the median of three runs
 
 ### Fixed
