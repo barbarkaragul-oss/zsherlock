@@ -43,9 +43,9 @@ archive that it builds (GitHub's source code archives have none). With the
 [GitHub CLI](https://cli.github.com/), this checks that a file was built by this repository's
 release workflow, on GitHub's own runners, for the tag that its name gives:
 
-    gh attestation verify zsherlock-v1.0.0.linux.x86_64.tar.xz -R barbarkaragul-oss/zsherlock \
+    gh attestation verify zsherlock-v1.0.1.linux.x86_64.tar.xz -R barbarkaragul-oss/zsherlock \
         --signer-workflow barbarkaragul-oss/zsherlock/.github/workflows/build.yml \
-        --source-ref refs/tags/v1.0.0 --deny-self-hosted-runners
+        --source-ref refs/tags/v1.0.1 --deny-self-hosted-runners
 
 With `-R` alone it checks only that a workflow of this repository built the file.
 `--source-ref` checks the tag that the build ran for. The attestation also records the
@@ -93,7 +93,7 @@ anything at or above the severity it is given (`-S`, all of them by default).
 
     steps:
       - uses: actions/checkout@v7
-      - uses: barbarkaragul-oss/zsherlock@v1.0.0
+      - uses: barbarkaragul-oss/zsherlock@v1.0.1
         with:
           args: -S warning
 
@@ -107,14 +107,14 @@ The inputs, all optional:
   line breaks. The action gives zsherlock the files and the output format, so `args` cannot
   name files or hold `--files-from`, `--version`, `--help` or `--list-optional`.
   `SHELLCHECK_OPTS` is not used.
-- `version`: the release to run, by default the action's own: `@v1.0.0` runs v1.0.0.
+- `version`: the release to run, by default the action's own: `@v1.0.1` runs v1.0.1.
 - `verify-provenance`: `true` by default. The check needs the GitHub CLI, which GitHub's
   runners have; set it to `false` on a runner without it.
 
 The output `files-checked` is the number of files checked. Where there are many warnings,
 GitHub shows only some of them as annotations; the step's log lists them all. To be sure
 that a later change to the tag cannot change the action, give its full commit instead of
-`v1.0.0`, as this repository does with the actions it uses.
+`v1.0.1`, as this repository does with the actions it uses.
 
 On a Windows runner, Git checks text files out with CRLF line endings unless the
 repository's `.gitattributes` says otherwise, and zsherlock, like ShellCheck, reports each
@@ -130,7 +130,7 @@ that zsherlock checks as zsh, found by the same rules as the GitHub Action's sea
 
     repos:
       - repo: https://github.com/barbarkaragul-oss/zsherlock
-        rev: v1.0.0
+        rev: v1.0.1
         hooks:
           - id: zsherlock
             args: [-S, warning, --]

@@ -1,4 +1,7 @@
-## Unreleased
+## zsherlock v1.0.1
+One new zsh check, SC4003. Written by Claude; Codex's review found two false
+alarms and two misses, which Codex fixed; reviewed by Gemini Code Assist.
+
 ### Added
 - SC4003 (zsh): report a bare `!` in command position after a pipe, assignment, or
   redirection. Use `ls | { ! grep x; }` to negate one stage. The initial implementation
