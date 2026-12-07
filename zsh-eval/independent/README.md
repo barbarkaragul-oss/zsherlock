@@ -21,9 +21,10 @@ commits that the default branches had on 1 Dec 2026.
 - Half A was measured and labelled first with v0.2.1, and with the first rules against false alarms, which
   were frozen before anyone had read half A. Then more rules were written from it. So its first two rows
   below are fair, and the later ones are too good.
-- Half B stayed closed until v0.4.0's measure (17.0% false); `scan.py` still refuses it. The fresh sets
-  after it, C to I, were chosen from the candidates left by the same rule, each before its code was
-  read. Their results are in the main README and the changelog; set I, the last, gave 4.0% with v1.0.0.
+- Half B stayed closed until v0.4.0's measure (17.0% false); `scan.py` still refuses it. Sets C to I
+  were chosen later from the candidates left, by the same rule, each before its code was read (C and D
+  before half B was opened). Their results are in the main README and the changelog; set I, the last,
+  gave 4.0% with v1.0.0.
 
 ## How to repeat the measure
 
