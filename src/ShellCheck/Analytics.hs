@@ -9757,41 +9757,74 @@ checkZshCaseItemSubshell params t =
         return $ posLine start > posLine prevEnd
 
 
-prop_checkZshMisplacedBang1 = verify checkZshMisplacedBang "#!/bin/zsh\nls | ! grep x"
-prop_checkZshMisplacedBang2 = verifyCodes checkZshMisplacedBang [4003] "#!/bin/zsh\n! ls | ! ls"
-prop_checkZshMisplacedBang3 = verify checkZshMisplacedBang "#!/bin/zsh\nfoo=bar ! ls"
-prop_checkZshMisplacedBang4 = verify checkZshMisplacedBang "#!/bin/zsh\nfoo=(bar baz) ! ls"
-prop_checkZshMisplacedBang5 = verify checkZshMisplacedBang "#!/bin/zsh\nfoo=bar ! :"
-prop_checkZshMisplacedBang6 = verifyNot checkZshMisplacedBang
+prop_checkZshMisplacedBang1 = verifyZshMisplacedBang 1 "#!/bin/zsh\nls | ! grep x"
+prop_checkZshMisplacedBang2 = verifyZshMisplacedBang 1 "#!/bin/zsh\n! ls | ! ls"
+prop_checkZshMisplacedBang3 = verifyZshMisplacedBang 1 "#!/bin/zsh\nfoo=bar ! ls"
+prop_checkZshMisplacedBang4 = verifyZshMisplacedBang 1 "#!/bin/zsh\nfoo=(bar baz) ! ls"
+prop_checkZshMisplacedBang5 = verifyZshMisplacedBang 1 "#!/bin/zsh\nfoo=bar ! :"
+prop_checkZshMisplacedBang6 = verifyZshMisplacedBang 0
     "#!/bin/zsh\n! ls | grep x\nls && ! grep x\nls || ! grep x\nls; ! grep x\nif ! grep x; then :; fi\n{ ! ls; }\nx=$( ! ls )\n! foo=bar ls\n! ! true"
-prop_checkZshMisplacedBang7 = verifyNot checkZshMisplacedBang "#!/bin/zsh\nfoo=bar '!' ls"
-prop_checkZshMisplacedBang7b = verifyNot checkZshMisplacedBang "#!/bin/zsh\nfoo=bar \\! ls"
-prop_checkZshMisplacedBang7c = verifyNot checkZshMisplacedBang "#!/bin/zsh\nls | '!' x"
-prop_checkZshMisplacedBang8 = verifyNot checkZshMisplacedBang "#!/bin/bash\nfoo=bar ! ls\nls | ! grep x"
-prop_checkZshMisplacedBang9 = verifyNot checkZshMisplacedBang "#!/bin/zsh\nfn() { : && ! ; : }\nfn2() { ! {!} && ! (!) }"
+prop_checkZshMisplacedBang7 = verifyZshMisplacedBang 0 "#!/bin/zsh\nfoo=bar '!' ls"
+prop_checkZshMisplacedBang7b = verifyZshMisplacedBang 0 "#!/bin/zsh\nfoo=bar \\! ls"
+prop_checkZshMisplacedBang7c = verifyZshMisplacedBang 0 "#!/bin/zsh\nls | '!' x"
+prop_checkZshMisplacedBang8 = all (verifyZshMisplacedBang 0 . script) ["bash", "sh", "ksh"]
+  where script shell = "#!/bin/" ++ shell ++ "\nfoo=bar ! ls\n>/dev/null ! :\nls | ! grep x"
+prop_checkZshMisplacedBang9 = verifyZshMisplacedBang 0 "#!/bin/zsh\nfn() { : && ! ; : }\nfn2() { ! {!} && ! (!) }"
 
--- zsh only negates a whole pipeline, with ! before its first command. A ! after |
--- (`ls | ! grep x`) or after an assignment (`foo=bar ! ls`) is a parse error in
--- zsh ("parse error near `!'"); ShellCheck reads the first as a negated pipeline
--- element and the second as a command named !, so neither was reported.
+prop_checkZshMisplacedBangPipeWord = all (verifyZshMisplacedBang 0)
+    [ "#!/bin/zsh\n: | !helper"
+    , "#!/bin/zsh\n: |& !helper"
+    , "#!/bin/zsh\n: | !\\\nhelper"
+    , "#!/bin/zsh\n: | { ! :; }" ]
+    && verifyZshMisplacedBang 1 "#!/bin/zsh\n: |& ! :"
+prop_checkZshMisplacedBangContinuation =
+    all (verifyZshMisplacedBang 1) ["#!/bin/zsh\nv=1 !\\\n  :", "#!/bin/zsh\n: | !\\\n  :"]
+    && verifyZshMisplacedBang 0 "#!/bin/zsh\nv=1 \\!\\\n  :"
+prop_checkZshMisplacedBangRecoveredSpace =
+    all (maybe False (\codes -> 1018 `elem` codes && 4003 `notElem` codes) . zshMisplacedBangCodes)
+        [ "#!/bin/zsh\nv=one\xA0! :"
+        , "#!/bin/zsh\nv=one !\xA0:"
+        , "#!/bin/zsh\n: |\xA0! :" ]
+    && verifyZshMisplacedBang 1 "#!/bin/zsh\nv=one\t! :"
+prop_checkZshMisplacedBangRedirection =
+    all (verifyZshMisplacedBang 1)
+        [ "#!/bin/zsh\n>/dev/null ! :"
+        , "#!/bin/zsh\n: | >/dev/null ! :"
+        , "#!/bin/zsh\n</dev/null ! :"
+        , "#!/bin/zsh\n2>/dev/null ! :"
+        , "#!/bin/zsh\n>&2 ! :"
+        , "#!/bin/zsh\nv=1 >/dev/null ! :" ]
+    && all (verifyZshMisplacedBang 0)
+        [ "#!/bin/zsh\n! >/dev/null :"
+        , "#!/bin/zsh\n>/dev/null '!' :"
+        , "#!/bin/zsh\n>/dev/null \\! :"
+        , "#!/bin/zsh\n: >/dev/null !"
+        , "#!/bin/zsh\n: > !" ]
+prop_checkZshMisplacedBangDisabled = verifyZshMisplacedBang 0
+    "#!/bin/zsh\n# shellcheck disable=SC4003\n>/dev/null ! :\n: | ! :"
+
+-- Prefix cases are parser notes because they need the original token
+-- boundaries. Exercise both sources of SC4003 in the same tests.
+verifyZshMisplacedBang expected script =
+    fmap (length . filter (== 4003)) (zshMisplacedBangCodes script) == Just expected
+zshMisplacedBangCodes script = do
+    let parsed = pScript script
+    root <- prRoot parsed
+    let spec = defaultSpec parsed
+    let params = makeParameters spec
+    let analyzed = filterByAnnotation spec params (runNodeAnalysis checkZshMisplacedBang params root)
+    return $ map (cCode . pcComment) (prComments parsed) ++ map (cCode . tcComment) analyzed
+
+-- The parser recovers a misplaced reserved-word ! as a negated stage.
 checkZshMisplacedBang params t =
     when (shellType params == Zsh) $
         case t of
-            T_Pipeline _ _ (_:rest) ->
-                mapM_ pipeBang rest
-            T_SimpleCommand _ (_:_) (cmd:_)
-                | getUnquotedLiteral cmd == Just "!", bareBang cmd ->
-                    err (getId cmd) 4003 "In zsh, ! can't follow an assignment: this is a parse error. Put it first, as in ! var=value cmd."
+            T_Pipeline _ _ (_:rest) -> mapM_ pipeBang rest
             _ -> return ()
   where
-    -- `\!` reads as the literal ! too; only a bare ! is one character wide.
-    bareBang w = fromMaybe False $ do
-        (start, end) <- Map.lookup (getId w) (tokenPositions params)
-        return $ posLine start == posLine end && posColumn end - posColumn start == 1
-    pipeBang c = case c of
-        T_Banged id _ ->
-            err id 4003 "In zsh, ! only negates a whole pipeline: after | it is a parse error. Put ! before the first command."
-        _ -> return ()
+    pipeBang (T_Banged id _) =
+        err id 4003 "In zsh, a bare ! after a pipe is a parse error. Put ! before the whole pipeline or negate a grouped stage, as in a | { ! b; }."
+    pipeBang _ = return ()
 
 prop_checkZshArithmeticGlob1 = verify checkZshArithmeticGlob "#!/bin/zsh\nshift (( $2 - 1 )) words"
 prop_checkZshArithmeticGlob2 = verify checkZshArithmeticGlob "#!/bin/zsh\nf() { return (( ret + 1 )); }"

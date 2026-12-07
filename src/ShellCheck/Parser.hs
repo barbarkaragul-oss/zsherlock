@@ -150,8 +150,10 @@ carriageReturn = do
 
 almostSpace = do
         parseNote ErrorC 1018 $ "This is a unicode space. Delete and retype it."
-        oneOf "\xA0\x2002\x2003\x2004\x2005\x2006\x2007\x2008\x2009\x200B\x202F"
+        oneOf recoveredSpaces
         return ' '
+
+recoveredSpaces = "\xA0\x2002\x2003\x2004\x2005\x2006\x2007\x2008\x2009\x200B\x202F"
 
 --------- Message/position annotation on top of user state
 data ParseNote = ParseNote SourcePos SourcePos Severity Code String deriving (Show, Eq)
@@ -2939,8 +2941,12 @@ prop_readZshBuiltinDeclaration = isOk readScript "#!/bin/zsh\nbuiltin integer n=
 prop_readZshPrivateDeclaration = isOk readScript "#!/bin/zsh\nprivate -a items=(one two)"
 prop_readZshNocorrectDeclaration = isOk readScript "#!/bin/zsh\nnocorrect typeset -a items=(one two)"
 readSimpleCommand = called "simple command" $ do
+    start <- getPosition
+    input <- getInput
     prefix <- option [] readCmdPrefix
     skipAnnotationAndWarn
+    zsh <- isZsh
+    prefixBang <- if zsh && not (null prefix) then zshBareBangHere start input else return False
     -- readCmdName drops a leading backslash, so look for it first
     backslashed <- isFollowedBy (char '\\')
     cmd <- option Nothing $ Just <$> readCmdName
@@ -2959,7 +2965,13 @@ readSimpleCommand = called "simple command" $ do
             firstArgument <- if isCommand ["builtin"] cmd
                 then ignoreProblemsOf . optionMaybe . try . lookAhead $ readCmdWord
                 else return Nothing
-            zsh <- isZsh
+            -- The recovered simple command no longer records which bytes
+            -- separated its prefixes from the command word.
+            case cmd of
+                T_NormalWord _ (T_Literal bang "!" : _) | prefixBang ->
+                    parseNoteAtId bang ErrorC 4003
+                        "In zsh, a bare ! in command position can't follow an assignment or redirection. Put ! before the whole pipeline or negate a grouped stage, as in a | { ! b; }."
+                _ -> return ()
             -- zsh: `VAR=x time cmd` is a syntax error, since time is a reserved word
             -- (`\time` is quoted, so it's a command and not the reserved word)
             when (zsh && not backslashed && any assignment prefix && isCommand ["time"] cmd) $
@@ -3249,18 +3261,39 @@ readTerm = do
 
 readPipeSequence = do
     start <- startSpan
-    (cmds, pipes) <- sepBy1WithSeparators (readBanged readCommand)
-                        (readPipe `thenSkip` (spacing >> readLineBreak >> skipZshEmptyCommands))
+    first <- readBanged readCommand
+    rest <- many $ do
+        pipeStart <- getPosition
+        input <- getInput
+        separator <- readPipe `thenSkip` (spacing >> readLineBreak >> skipZshEmptyCommands)
+        zsh <- isZsh
+        -- Leave !helper as a command word after | or |& in zsh.
+        bang <- if zsh then zshBareBangHere pipeStart input else return True
+        stage <- if bang then readBanged readCommand else readCommand
+        return (separator, stage)
     id <- endSpan start
     spacing
-    return $ T_Pipeline id pipes cmds
+    return $ T_Pipeline id (map fst rest) (first : map snd rest)
+
+-- The next source character must end the word after unquoted line
+-- continuations are removed. A glued '(' can be part of a glob, as in !(foo).
+zshBareBangHere start input = do
+    here <- getPosition
+    bare <- isFollowedBy $ do
+        char '!'
+        skipMany $ try $ string "\\\n"
+        eof <|> void (oneOf " \t\n;&|<>)") <|> void readZshClosingBrace
+    return $ bare && not (afterRecoveredSpace start input here)
+
+-- spacing recovers from Unicode spaces that zsh does not treat as word
+-- separators. Only walk the consumed prefix, and only for a candidate bang.
+afterRecoveredSpace start input end = go start False input
   where
-    sepBy1WithSeparators p s = do
-        let elems = (\x -> ([x], [])) <$> p
-        let seps = do
-            separator <- s
-            return $ \(a,b) (c,d) -> (a++c, b ++ d ++ [separator])
-        elems `chainl1` seps
+    go pos recovered _ | pos >= end = recovered
+    go pos recovered ('\\':'\n':rest) = go (updatePosString pos "\\\n") recovered rest
+    go pos _ ('\\':c:rest) = go (updatePosChar (updatePosChar pos '\\') c) False rest
+    go pos _ (c:rest) = go (updatePosChar pos c) (c `elem` recoveredSpaces) rest
+    go _ _ [] = False
 
 readPipe = do
     notFollowedBy2 g_OR_IF
