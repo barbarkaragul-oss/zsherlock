@@ -919,18 +919,61 @@ prop_checkSshCmdStr1 = verify checkSshCommandString "ssh host \"echo $PS1\""
 prop_checkSshCmdStr2 = verifyNot checkSshCommandString "ssh host \"ls foo\""
 prop_checkSshCmdStr3 = verifyNot checkSshCommandString "ssh \"$host\""
 prop_checkSshCmdStr4 = verifyNot checkSshCommandString "ssh -i key \"$host\""
+prop_checkSshCmdStrZshQuoted = verifyNot checkSshCommandString "#!/bin/zsh\nssh host cmd \"${(q)@}\""
+prop_checkSshCmdStrZshMixed = verify checkSshCommandString "#!/bin/zsh\nssh host \"cmd $x ${(q)y}\""
+prop_checkSshCmdStrZshQuotingKinds = all (verifyNot checkSshCommandString) [
+    "#!/bin/zsh\nssh host cmd \"${(qq)x}\"",
+    "#!/bin/zsh\nssh host cmd \"${(q-)x}\"",
+    "#!/bin/zsh\nssh host \"cmd ${(q)x}\""]
+prop_checkSshCmdStrZshUnsafeQuoting = all (verify checkSshCommandString) [
+    "#!/bin/zsh\nssh host cmd \"${(qqqq)x}\"",
+    "#!/bin/zsh\nssh host cmd \"${(q+)x}\"",
+    "#!/bin/zsh\nssh host cmd \"${(Q)${(q)x}}\"",
+    "#!/bin/zsh\nssh host \"cmd '${(q)x}'\"",
+    "#!/bin/zsh\nssh host \"cmd pre${(q)x}post\"",
+    "#!/bin/zsh\nssh host \"cmd ${(q)x} $y\""]
+prop_checkSshCmdStrQuotingZshOnly = all (verify checkSshCommandString) [
+    "#!/bin/bash\nssh host cmd \"${(q)x}\"",
+    "#!/bin/sh\nssh host cmd \"${(q)x}\""]
 checkSshCommandString = CommandCheck (Basename "ssh") (f . arguments)
   where
     isOption x = "-" `isPrefixOf` (concat $ oversimplify x)
     f args =
         case partition isOption args of
-            ([], hostport:r@(_:_)) -> checkArg $ last r
+            ([], _:r@(_:_)) -> do
+                isZsh <- asks ((== Zsh) . shellType)
+                checkArg (isZsh && all simpleArg (init r)) (last r)
             _ -> return ()
-    checkArg (T_NormalWord _ [T_DoubleQuoted id parts]) =
-        forM_ (find (not . isConstant) parts) $
-            \x -> info (getId x) 2029
-                "Note that, unescaped, this expands on the client side."
-    checkArg _ = return ()
+    checkArg canQuote (T_NormalWord _ [T_DoubleQuoted _ parts]) =
+        forM_ (firstExpansion canQuote True parts) $ \x ->
+            info (getId x) 2029 "Note that, unescaped, this expands on the client side."
+    checkArg _ _ = return ()
+
+    -- The remote shell parses the joined arguments. Only skip a quoted
+    -- expansion at a word boundary outside remote quoting or shell syntax.
+    firstExpansion _ _ [] = Nothing
+    firstExpansion plain boundary (part:rest)
+        | isConstant part =
+            let text = getLiteralStringDef "" part
+            in firstExpansion (plain && all simpleText text)
+                   (maybe boundary separator (listToMaybe (reverse text))) rest
+        | plain && boundary && endsRemoteWord rest && isZshShellQuoted part =
+            firstExpansion True False rest
+        | otherwise = Just part
+    endsRemoteWord [] = True
+    endsRemoteWord (part:_) = maybe False separator $ listToMaybe (getLiteralStringDef "" part)
+    separator c = c `elem` " \t"
+    simpleText c = isAscii c && (isAlphaNum c || c `elem` "_-.:/+@=,") || separator c
+    simpleArg = maybe False (\s -> not (null s) && all simpleText s) . getLiteralString
+
+    -- The ordinary quoting forms express intent at this word boundary.
+    -- q+ can use dollar quotes, and qqqq uses them unconditionally.
+    isZshShellQuoted (T_DollarBraced _ True body) = fromMaybe False $ do
+        '(':text <- getLiteralString body
+        (flags, ')':name) <- return $ break (== ')') text
+        return $ flags `elem` ["q", "qq", "qqq", "q-"]
+            && (isVariableName name || name `elem` ["@", "*"])
+    isZshShellQuoted _ = False
 
 
 prop_checkPrintfVar1 = verify checkPrintfVar "printf \"Lol: $s\""

@@ -12,6 +12,28 @@
   of 1,500 bash/sh scripts, using the median of three runs
 
 ### Fixed
+- zsh: an array named in the last field of a table row, as in
+  `'general:General options:general_opts'`, no longer gets SC2034 when a
+  `for` loop takes the rows from that literal array and reads the field with
+  `${(P)${row##*:}}`, or through a name set from `${row##*:}` in the
+  statement just before, by a plain assignment or by a `local`, `typeset`,
+  `private` or `declare` with no flags and that one assignment
+- zsh: a variable read in the code of an `e` glob qualifier, as in
+  `*(Ne['_is $dir'])`, no longer gets SC2034: zsh runs that code when the
+  glob expands. Not under `noglob`; with bare glob qualifiers off only the
+  explicit `(#qe...)` form counts, and only with `extended_glob`
+- zsh: a command that is only `>&1` or `>&2` no longer gets SC2188 when the
+  file leaves the null command alone: zsh then runs `cat`, which copies
+  stdin. With `sh_nullcmd`, `emulate sh` or a changed `NULLCMD`, SC2188 still
+  applies
+- zsh: `${(z)name}` no longer gets SC2089 and SC2090 when an outer `(Q)`
+  removes the quotes that `(z)` keeps in each word, as in
+  `${(@Q)${(z)name}}`, or in the idiom `${$(${(z)cmd} file):Q}` with
+  `cmd="stat -c '%Z'"`, where `:Q` directly modifies that one substitution
+- zsh: an expansion with a `(q)`, `(qq)`, `(qqq)` or `(q-)` flag that is a
+  whole word of ssh's command after a simple literal prefix, as in
+  `ssh host cmd "${(q)@}"`, no longer
+  gets SC2029: it is quoted for the remote shell on purpose
 - zsh: a bare `name=()` or `name+=(...)` no longer counts as a sign that
   `name` is an indexed array, since zsh keeps an associative array's type
   through both. So `h=(); h[$line]=1` no longer gets SC2004 when nothing else

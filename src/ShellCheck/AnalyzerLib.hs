@@ -119,6 +119,8 @@ data Parameters = Parameters {
     -- Whether this is zsh with MULTIOS on, so that `cmd > file | cmd2`
     -- writes to both.
     hasZshMultios :: Bool,
+    -- No visible option or binding changes the default redirection-only cat.
+    hasZshDefaultNullCommand :: Bool,
     -- Whether a visible zsh option change enables GLOB_ASSIGN or disables EQUALS.
     setsZshGlobAssign :: Bool,
     unsetsZshEquals :: Bool,
@@ -333,6 +335,12 @@ makeParameters spec = params
             if shellType params == Zsh then zshAutoloadSelfCall (asFilename spec) root else Nothing,
         hasZshMultios =
             shellType params == Zsh && not (containsZshMultiosOff root),
+        hasZshDefaultNullCommand =
+            shellType params == Zsh && not (any changesNullCommand zshChanges
+                || Map.member "NULLCMD" (zshAssignmentSites params)
+                || Set.member "cat" (definedNames params)
+                || "cat" `elem` zshOtherFunctionNames params
+                || any unsetsNullCommand (Map.elems (idMap params))),
         setsZshGlobAssign = shellType params == Zsh && zshSets "globassign",
         setsZshContinueOnError = shellType params == Zsh && zshSets "continueonerror",
         unsetsZshEquals = shellType params == Zsh && ZshUnsetOption "equals" `elem` zshChanges,
@@ -385,6 +393,17 @@ makeParameters spec = params
     root = asScript spec
     shellOption zshValue other = if shellType params == Zsh then zshValue else other root
     zshChanges = zshScriptOptionChanges root ++ zshOptionsInCommands root
+    changesNullCommand change = case change of
+        ZshSetOption option -> option `elem` ["shnullcmd", "cshnullcmd"]
+        ZshEmulate mode -> mode `elem` ["sh", "ksh", "csh"]
+        _ -> False
+    unsetsNullCommand node =
+        case zshRunning ["unset"] node of
+            Just (_, args) -> any unknownOrNull args
+            _ -> False
+    unknownOrNull arg = case getLiteralString arg of
+        Nothing -> True
+        Just name -> name == "NULLCMD" || "-" `isPrefixOf` name && 'm' `elem` name
     zshSets option = ZshSetOption option `elem` zshChanges
     -- An option set in a function that keeps its options local is on only
     -- there: checks ask about it per token, with hasErrexitAt and the like.
@@ -738,7 +757,7 @@ zshOptionChange on rawName =
   where
     knownOptions = ["shwordsplit", "globsubst", "ksharrays", "multios", "extendedglob", "localoptions",
                     "allexport", "errexit", "glob", "pipefail", "shoptionletters", "globassign", "equals",
-                    "unset", "posixbuiltins", "promptsubst"]
+                    "unset", "posixbuiltins", "promptsubst", "shnullcmd", "cshnullcmd", "bareglobqual"]
 
 zshChange on name = if on then ZshSetOption name else ZshUnsetOption name
 
