@@ -24,8 +24,10 @@ v0.12.0 on 9,218 files. The other 3 list zsh among the supported shells in SC100
   configurations, with fewer of the false alarms that ShellCheck's bash rules give there
   (measured below).
 - Its own zsh checks catch a missing case separator when the next parenthesized pattern
-  parses as a subshell (SC4001) and grouped globs that look like a `shift` count or a
-  `return` or `exit` status (SC4002). Both have pages in [doc/checks](doc/checks/README.md).
+  parses as a subshell (SC4001), grouped globs that look like a `shift` count or a
+  `return` or `exit` status (SC4002), and a bare `!` in command position after a pipe,
+  assignment, or redirection (SC4003). Use a group to negate one stage. Each check has a
+  page in [doc/checks](doc/checks/README.md).
 - Potentially empty unquoted parameters in native zsh single-bracket tests. zsh drops an
   empty expansion, so `[ $a != $b ]` can fail when `$a` is empty. SC2086 suggests double quotes.
 

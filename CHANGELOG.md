@@ -1,3 +1,10 @@
+## Unreleased
+### Added
+- SC4003 (zsh): report a bare `!` in command position after a pipe, assignment, or
+  redirection. Use `ls | { ! grep x; }` to negate one stage. The initial implementation
+  agreed with `zsh -f -n` on 274 of 287 zsh-syntax-highlighting inputs (270 with v1.0.0)
+  and reported no SC4003 in the zsh corpora.
+
 ## zsherlock v1.0.0
 The first release whose false alarms were measured under 10% on zsh code that
 nobody had read: projects chosen by a fixed rule, with 200 random warnings
