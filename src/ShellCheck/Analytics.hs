@@ -212,6 +212,7 @@ nodeChecks = [
     ,checkUnaryTestA
     ,checkZshCaseItemSubshell
     ,checkZshArithmeticGlob
+    ,checkZshMisplacedBang
     ]
 
 optionalChecks = map fst optionalTreeChecks
@@ -9755,6 +9756,42 @@ checkZshCaseItemSubshell params t =
         (start, _) <- Map.lookup id (tokenPositions params)
         return $ posLine start > posLine prevEnd
 
+
+prop_checkZshMisplacedBang1 = verify checkZshMisplacedBang "#!/bin/zsh\nls | ! grep x"
+prop_checkZshMisplacedBang2 = verifyCodes checkZshMisplacedBang [4003] "#!/bin/zsh\n! ls | ! ls"
+prop_checkZshMisplacedBang3 = verify checkZshMisplacedBang "#!/bin/zsh\nfoo=bar ! ls"
+prop_checkZshMisplacedBang4 = verify checkZshMisplacedBang "#!/bin/zsh\nfoo=(bar baz) ! ls"
+prop_checkZshMisplacedBang5 = verify checkZshMisplacedBang "#!/bin/zsh\nfoo=bar ! :"
+prop_checkZshMisplacedBang6 = verifyNot checkZshMisplacedBang
+    "#!/bin/zsh\n! ls | grep x\nls && ! grep x\nls || ! grep x\nls; ! grep x\nif ! grep x; then :; fi\n{ ! ls; }\nx=$( ! ls )\n! foo=bar ls\n! ! true"
+prop_checkZshMisplacedBang7 = verifyNot checkZshMisplacedBang "#!/bin/zsh\nfoo=bar '!' ls"
+prop_checkZshMisplacedBang7b = verifyNot checkZshMisplacedBang "#!/bin/zsh\nfoo=bar \\! ls"
+prop_checkZshMisplacedBang7c = verifyNot checkZshMisplacedBang "#!/bin/zsh\nls | '!' x"
+prop_checkZshMisplacedBang8 = verifyNot checkZshMisplacedBang "#!/bin/bash\nfoo=bar ! ls\nls | ! grep x"
+prop_checkZshMisplacedBang9 = verifyNot checkZshMisplacedBang "#!/bin/zsh\nfn() { : && ! ; : }\nfn2() { ! {!} && ! (!) }"
+
+-- zsh only negates a whole pipeline, with ! before its first command. A ! after |
+-- (`ls | ! grep x`) or after an assignment (`foo=bar ! ls`) is a parse error in
+-- zsh ("parse error near `!'"); ShellCheck reads the first as a negated pipeline
+-- element and the second as a command named !, so neither was reported.
+checkZshMisplacedBang params t =
+    when (shellType params == Zsh) $
+        case t of
+            T_Pipeline _ _ (_:rest) ->
+                mapM_ pipeBang rest
+            T_SimpleCommand _ (_:_) (cmd:_)
+                | getUnquotedLiteral cmd == Just "!", bareBang cmd ->
+                    err (getId cmd) 4003 "In zsh, ! can't follow an assignment: this is a parse error. Put it first, as in ! var=value cmd."
+            _ -> return ()
+  where
+    -- `\!` reads as the literal ! too; only a bare ! is one character wide.
+    bareBang w = fromMaybe False $ do
+        (start, end) <- Map.lookup (getId w) (tokenPositions params)
+        return $ posLine start == posLine end && posColumn end - posColumn start == 1
+    pipeBang c = case c of
+        T_Banged id _ ->
+            err id 4003 "In zsh, ! only negates a whole pipeline: after | it is a parse error. Put ! before the first command."
+        _ -> return ()
 
 prop_checkZshArithmeticGlob1 = verify checkZshArithmeticGlob "#!/bin/zsh\nshift (( $2 - 1 )) words"
 prop_checkZshArithmeticGlob2 = verify checkZshArithmeticGlob "#!/bin/zsh\nf() { return (( ret + 1 )); }"

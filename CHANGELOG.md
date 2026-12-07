@@ -1,3 +1,10 @@
+## Unreleased
+### Added
+- SC4003 (zsh): `!` after `|`, as in `ls | ! grep x`, or after an assignment, as in
+  `foo=bar ! ls`. zsh refuses to parse either. On the 287 test inputs of
+  zsh-syntax-highlighting, zsherlock now agrees with `zsh -f -n` on 274 (270 with v1.0.0);
+  no file of its zsh corpora gets the new warning
+
 ## zsherlock v1.0.0
 The first release whose false alarms were measured under 10% on zsh code that
 nobody had read: projects chosen by a fixed rule, with 200 random warnings
