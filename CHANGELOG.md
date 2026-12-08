@@ -1,6 +1,7 @@
 ## Unreleased
 zsh parse errors found by zsh-syntax-highlighting's test inputs and adios-404's zsh
-branch (b80de75), checked against zsh 5.9 and written by Claude.
+branch (b80de75), checked against zsh 5.9. Written by Claude; Codex's review found
+false alarms and misses, which Codex fixed.
 
 ### Added
 - SC4004 (zsh): report `(`, `((`, `{`, `[[` or a reserved word such as `if` in command
@@ -11,7 +12,8 @@ branch (b80de75), checked against zsh 5.9 and written by Claude.
 
 ### Fixed
 - zsh: a reserved word that closes a block, such as `fi` or `done`, ends the command after
-  an assignment or redirection, so `if x; then y=1 fi` parses as zsh does.
+  an assignment or redirection, so `if x; then y=1 fi`, `foreach i (a) v=1 end` and
+  `{ if x; then v=1 fi}` parse as zsh does.
 - zsh: no SC2283 for `=cmd` after `:`, `command`, `env`, `nice`, `nohup` or `nocorrect`,
   as in `: =ls`, where zsh expands `=ls` to the path of `ls`.
 
