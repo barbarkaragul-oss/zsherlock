@@ -8833,6 +8833,10 @@ prop_checkSecondArgIsComparisonZsh1 = verifyNot checkSecondArgIsComparison "#!/b
 prop_checkSecondArgIsComparisonZsh2 = verify checkSecondArgIsComparison "#!/bin/zsh\nfoo =bar"
 prop_checkSecondArgIsComparisonZsh3 = verify checkSecondArgIsComparison "#!/bin/zsh\nprint =$foo"
 prop_checkSecondArgIsComparisonZsh4 = verify checkSecondArgIsComparison "#!/bin/bash\nprint =zsh"
+prop_checkSecondArgIsComparisonZsh5 = verifyNot checkSecondArgIsComparison "#!/bin/zsh\n: =ls; command =ls; nice =ls"
+prop_checkSecondArgIsComparisonZsh6 = verify checkSecondArgIsComparison "#!/bin/bash\n: =ls"
+prop_checkSecondArgIsComparisonZsh7 = verifyNot checkSecondArgIsComparison "#!/bin/zsh\nprint =g++; command =clang++"
+prop_checkSecondArgIsComparisonZsh8 = verify checkSecondArgIsComparison "#!/bin/zsh\nx =g++"
 checkSecondArgIsComparison params t =
     case t of
         T_SimpleCommand _ _ (lhs:arg:_) -> sequence_ $ do
@@ -8856,8 +8860,8 @@ checkSecondArgIsComparison params t =
     isZshPath lhs arg = shellType params == Zsh && fromMaybe False (do
         cmd <- getUnquotedLiteral lhs
         '=':name <- getUnquotedLiteral arg
-        return $ cmd `elem` (commonCommands ++ ["print", "builtin", "source", ".", "where", "whence", "which", "noglob", "sudo"])
-            && not (null name) && all (\c -> isAlphaNum c || c `elem` "._-") name)
+        return $ cmd `elem` (commonCommands ++ [":", "command", "env", "nice", "nohup", "nocorrect", "print", "builtin", "source", ".", "where", "whence", "which", "noglob", "sudo"])
+            && not (null name) && all (\c -> isAlphaNum c || c `elem` "._-+") name)
     -- We don't pinpoint exactly, but this helps cases like foo =$bar
     headId t =
         case t of
@@ -9803,10 +9807,104 @@ prop_checkZshMisplacedBangRedirection =
 prop_checkZshMisplacedBangDisabled = verifyZshMisplacedBang 0
     "#!/bin/zsh\n# shellcheck disable=SC4003\n>/dev/null ! :\n: | ! :"
 
+prop_checkZshComplexAfterAssignment = all (verifyZshParseCode 4004 1)
+        [ "#!/bin/zsh\nfoo=bar ( :; )"
+        , "#!/bin/zsh\nfoo=bar (x)"
+        , "#!/bin/zsh\nfoo=bar (( x ))"
+        , "#!/bin/zsh\nfoo=bar ((x))"
+        , "#!/bin/zsh\nfoo=bar [[ -n x ]]"
+        , "#!/bin/zsh\nfoo=bar { :; }"
+        , "#!/bin/zsh\nfoo=bar {a,b}"
+        , "#!/bin/zsh\nfoo=bar repeat 2 :"
+        , "#!/bin/zsh\nfoo=bar coproc cat"
+        , "#!/bin/zsh\nfoo=bar if true; then :; fi"
+        , "#!/bin/zsh\nv=x i\\\nf :; then :; fi"
+        , "#!/bin/zsh\nv=x if>out"
+        , "#!/bin/zsh\nfoo=(a b) [[ -n x ]]"
+        , "#!/bin/zsh\nfoo=bar >f (( x ))"
+        , "#!/bin/zsh\nfoo=bar [[\\\n -n x ]]" ]
+    && all (verifyZshParseCode 4004 0)
+        [ "#!/bin/zsh\nfoo=bar [[x]]"
+        , "#!/bin/zsh\nfoo=bar if[[ x"
+        , "#!/bin/zsh\nfoo=bar !(x)"
+        , "#!/bin/zsh\nfoo=bar \"(\" x"
+        , "#!/bin/zsh\nfoo=bar \\[[ x ]]"
+        , "#!/bin/zsh\nfoo=bar nocorrect ls"
+        , "#!/bin/zsh\nfoo=bar noglob ls"
+        , "#!/bin/zsh\nfoo=bar format x"
+        , "#!/bin/zsh\nfoo=bar ifconfig"
+        , "#!/bin/zsh\nv=x if<1-3>"
+        , "#!/bin/zsh\n>f ( :; )\n>f [[ -n x ]]\n>f { :; }\n>f if true; then :; fi"
+        , "#!/bin/zsh\n# shellcheck disable=SC4004\nfoo=bar [[ -n x ]]" ]
+    && all (verifyZshParseCode 4004 0 . script) ["bash", "sh", "ksh"]
+  where script shell = "#!/bin/" ++ shell ++ "\nfoo=bar [[ -n x ]]"
+prop_checkZshComplexAfterAssignmentRecoveredSpace =
+    verifyZshParseCode 4004 0 "#!/bin/zsh\nv=one\xA0[[ x ]]"
+
+prop_checkZshClosingWordBeforeRedirection =
+    verifyZshParseCode 1089 1 "#!/bin/zsh\nv=x fi>out"
+
+prop_checkBashAssignmentBeforeCompound =
+    verifyZshParseCode 1088 1 "#!/bin/bash\nfoo=bar ( :; )"
+    && verifyZshParseCode 1088 0 "#!/bin/bash\nfoo=bar [[ -n x ]]"
+
+prop_checkZshNocorrect = all (verifyZshParseCode 4005 1)
+        [ "#!/bin/zsh\nnocorrect [[ x ]]"
+        , "#!/bin/zsh\nnocorrect ( cmd )"
+        , "#!/bin/zsh\nnocorrect ( )"
+        , "#!/bin/zsh\nnoco\\\nrrect ( )"
+        , "#!/bin/zsh\nnocorrect (( x ))"
+        , "#!/bin/zsh\nnocorrect { cmd; }"
+        , "#!/bin/zsh\nnocorrect ! cmd"
+        , "#!/bin/zsh\nnocorrect if true; then :; fi"
+        , "#!/bin/zsh\nnocorrect time ls"
+        , "#!/bin/zsh\nnocorrect ti\\\nme ls"
+        , "#!/bin/zsh\nnocorrect"
+        , "#!/bin/zsh\nnocorrect ;"
+        , "#!/bin/zsh\nnocorrect &! :"
+        , "#!/bin/zsh\nnocorrect\n:" ]
+    && all (verifyZshParseCode 4005 0)
+        [ "#!/bin/zsh\nnocorrect -x"
+        , "#!/bin/zsh\nnocorrect () { :; }"
+        , "#!/bin/zsh\nnocorrect foo=bar ls"
+        , "#!/bin/zsh\nnocorrect noglob ls"
+        , "#!/bin/zsh\nnocorrect >f ls"
+        , "#!/bin/zsh\nnocorrect &>out :"
+        , "#!/bin/zsh\nnocorrect &>out"
+        , "#!/bin/zsh\nnocorrect &>>out :"
+        , "#!/bin/zsh\nnocorrect &>|out :"
+        , "#!/bin/zsh\nnocorrect mkdir dir"
+        , "#!/bin/zsh\nnocorrect !x"
+        , "#!/bin/zsh\nnocorrect \xA0[[ x ]]"
+        , "#!/bin/zsh\nnocorrect \xA0 [[ x ]]"
+        , "#!/bin/zsh\n\\nocorrect"
+        , "#!/bin/zsh\nn\\ocorrect"
+        , "#!/bin/zsh\nnocorrect \\time ls"
+        , "#!/bin/zsh\n'nocorrect' [[ x ]]"
+        , "#!/bin/zsh\nf() { nocorrect }"
+        , "#!/bin/zsh\n{ nocorrect }"
+        , "#!/bin/zsh\necho nocorrect" ]
+    && verifyZshParseCode 4005 0 "#!/bin/bash\nnocorrect [[ x ]]"
+
+prop_checkZshDoubleBang = all (verifyZshParseCode 2325 1)
+        [ "#!/bin/zsh\n! ! true"
+        , "#!/bin/zsh\n! ! true | cat"
+        , "#!/bin/zsh\nif ! ! true; then :; fi" ]
+    && all (verifyZshParseCode 2325 0)
+        [ "#!/bin/zsh\n! true"
+        , "#!/bin/zsh\n! !x"
+        , "#!/bin/zsh\n!! cmd"
+        , "#!/bin/zsh\n! { ! true; }"
+        , "#!/bin/zsh\n! '!' true"
+        , "#!/bin/zsh\n! \xA0! :"
+        , "#!/bin/zsh\n! \xA0 ! :"
+        , "#!/bin/bash\n! ! true" ]
+
 -- Prefix cases are parser notes because they need the original token
 -- boundaries. Exercise both sources of SC4003 in the same tests.
-verifyZshMisplacedBang expected script =
-    fmap (length . filter (== 4003)) (zshMisplacedBangCodes script) == Just expected
+verifyZshMisplacedBang = verifyZshParseCode 4003
+verifyZshParseCode code expected script =
+    fmap (length . filter (== code)) (zshMisplacedBangCodes script) == Just expected
 zshMisplacedBangCodes script = do
     let parsed = pScript script
     root <- prRoot parsed
