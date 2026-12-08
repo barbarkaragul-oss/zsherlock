@@ -1,7 +1,8 @@
 ## Unreleased
 zsh parse errors found by zsh-syntax-highlighting's test inputs and adios-404's zsh
 branch (b80de75), checked against zsh 5.9. Written by Claude; Codex's review found
-false alarms and misses, which Codex fixed.
+false alarms and misses, which Codex fixed. Gemini Code Assist's review on the pull
+request found two more, fixed with its suggested code.
 
 ### Added
 - SC4004 (zsh): report `(`, `((`, `{`, `[[` or a reserved word such as `if` in command
@@ -15,7 +16,8 @@ false alarms and misses, which Codex fixed.
   an assignment or redirection, so `if x; then y=1 fi`, `foreach i (a) v=1 end` and
   `{ if x; then v=1 fi}` parse as zsh does.
 - zsh: no SC2283 for `=cmd` after `:`, `command`, `env`, `nice`, `nohup` or `nocorrect`,
-  as in `: =ls`, where zsh expands `=ls` to the path of `ls`.
+  as in `: =ls`, where zsh expands `=ls` to the path of `ls`. Names with `+`, such as
+  `=g++`, count too.
 
 With these, zsherlock agrees with `zsh -f -n` on 277 of the 287 zsh-syntax-highlighting
 inputs (274 with v1.0.1), and its output on the zsh corpora is unchanged.

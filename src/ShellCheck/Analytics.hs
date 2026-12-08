@@ -8835,6 +8835,8 @@ prop_checkSecondArgIsComparisonZsh3 = verify checkSecondArgIsComparison "#!/bin/
 prop_checkSecondArgIsComparisonZsh4 = verify checkSecondArgIsComparison "#!/bin/bash\nprint =zsh"
 prop_checkSecondArgIsComparisonZsh5 = verifyNot checkSecondArgIsComparison "#!/bin/zsh\n: =ls; command =ls; nice =ls"
 prop_checkSecondArgIsComparisonZsh6 = verify checkSecondArgIsComparison "#!/bin/bash\n: =ls"
+prop_checkSecondArgIsComparisonZsh7 = verifyNot checkSecondArgIsComparison "#!/bin/zsh\nprint =g++; command =clang++"
+prop_checkSecondArgIsComparisonZsh8 = verify checkSecondArgIsComparison "#!/bin/zsh\nx =g++"
 checkSecondArgIsComparison params t =
     case t of
         T_SimpleCommand _ _ (lhs:arg:_) -> sequence_ $ do
@@ -8859,7 +8861,7 @@ checkSecondArgIsComparison params t =
         cmd <- getUnquotedLiteral lhs
         '=':name <- getUnquotedLiteral arg
         return $ cmd `elem` (commonCommands ++ [":", "command", "env", "nice", "nohup", "nocorrect", "print", "builtin", "source", ".", "where", "whence", "which", "noglob", "sudo"])
-            && not (null name) && all (\c -> isAlphaNum c || c `elem` "._-") name)
+            && not (null name) && all (\c -> isAlphaNum c || c `elem` "._-+") name)
     -- We don't pinpoint exactly, but this helps cases like foo =$bar
     headId t =
         case t of
@@ -9856,6 +9858,7 @@ prop_checkZshNocorrect = all (verifyZshParseCode 4005 1)
         , "#!/bin/zsh\nnocorrect ! cmd"
         , "#!/bin/zsh\nnocorrect if true; then :; fi"
         , "#!/bin/zsh\nnocorrect time ls"
+        , "#!/bin/zsh\nnocorrect ti\\\nme ls"
         , "#!/bin/zsh\nnocorrect"
         , "#!/bin/zsh\nnocorrect ;"
         , "#!/bin/zsh\nnocorrect &! :"
@@ -9876,6 +9879,7 @@ prop_checkZshNocorrect = all (verifyZshParseCode 4005 1)
         , "#!/bin/zsh\nnocorrect \xA0 [[ x ]]"
         , "#!/bin/zsh\n\\nocorrect"
         , "#!/bin/zsh\nn\\ocorrect"
+        , "#!/bin/zsh\nnocorrect \\time ls"
         , "#!/bin/zsh\n'nocorrect' [[ x ]]"
         , "#!/bin/zsh\nf() { nocorrect }"
         , "#!/bin/zsh\n{ nocorrect }"

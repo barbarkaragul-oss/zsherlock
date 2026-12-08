@@ -3372,7 +3372,7 @@ zshNocorrectProblem = do
     notFollowedBy2 (string "()")
     word <- Nothing <$ commandEnd
         <|> Just <$> (zshComplexCommandStart
-            <|> try (string "time" <* zshWordEnd)
+            <|> try (zshUnquotedSpelling "time" >> zshWordEnd >> return "time")
             <|> try (string "!" <* zshWordEnd))
     return (pos, word)
   where
