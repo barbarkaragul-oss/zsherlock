@@ -2937,7 +2937,13 @@ prop_readZshTimeAfterAssignment3 = isOk readScript "#!/bin/zsh\ntime a=1 make\n>
 prop_readZshTimeAfterAssignment4 = isOk readScript "#!/bin/zsh\na=1 command time make\na=1 'time' make"
 prop_readZshTimeAfterAssignment5 = isOk readScript "#!/bin/bash\nMAKEFLAGS='' time make"
 prop_readZshTimeAfterAssignment6 = isOk readScript "#!/bin/zsh\na=1 \\time make"
-prop_readZshBuiltinDeclaration = isOk readScript "#!/bin/zsh\nbuiltin integer n=1\nbuiltin float x=1.5"
+prop_readZshClosingWordAfterPrefix1 = isOk readScript "#!/bin/zsh\nif x; then y=1 fi\nif x; then y=1; z=2 fi\nif x; then y=1 else y=2 fi"
+prop_readZshClosingWordAfterPrefix2 = isOk readScript "#!/bin/zsh\nif x; then y=1 elif z; then :; fi\nwhile x; do y=1 done\nfor i in 1; do y=1 done"
+prop_readZshClosingWordAfterPrefix3 = isOk readScript "#!/bin/zsh\ncase x in x) y=1 esac\nif x; then >f fi\nif x; then y=1 >f fi"
+prop_readZshClosingWordAfterPrefix4 = isOk readScript "#!/bin/zsh\ny=1 fix\ny=1 done_cmd\ny=1 fi=2 cmd"
+prop_readZshClosingWordAfterPrefix5 = not $ isOk readScript "#!/bin/bash\nif x; then y=1 fi"
+prop_readZshClosingWordAfterPrefix6 = not $ isOk readScript "#!/bin/zsh\nif x; then y=1 \\fi"
+prop_readZshBuiltinDeclaration =isOk readScript "#!/bin/zsh\nbuiltin integer n=1\nbuiltin float x=1.5"
 prop_readZshPrivateDeclaration = isOk readScript "#!/bin/zsh\nprivate -a items=(one two)"
 prop_readZshNocorrectDeclaration = isOk readScript "#!/bin/zsh\nnocorrect typeset -a items=(one two)"
 readSimpleCommand = called "simple command" $ do
@@ -2947,9 +2953,24 @@ readSimpleCommand = called "simple command" $ do
     skipAnnotationAndWarn
     zsh <- isZsh
     prefixBang <- if zsh && not (null prefix) then zshBareBangHere start input else return False
+    afterPrefix <- getPosition
+    let recovered = afterRecoveredSpace start input afterPrefix
+    -- zsh reads ( { [[ and reserved words in command position even after an
+    -- assignment, and refuses the ones that start a command: `v=1 [[ x ]]`
+    complexStart <- if zsh && any assignment prefix && not recovered
+        then optionMaybe . try . lookAhead $ zshComplexCommandStart
+        else return Nothing
+    forM_ complexStart $ \word ->
+        parseNoteAt afterPrefix ErrorC 4004 $
+            "In zsh, '" ++ word ++ "' can't follow an assignment: this is a parse error. Put the assignment inside the command or on a line of its own."
+    -- In zsh a word like fi also ends the command after a prefix, as in
+    -- `if x; then y=1 fi`
+    closing <- if zsh && not (null prefix) && not recovered
+        then isFollowedBy zshClosingWord
+        else return False
     -- readCmdName drops a leading backslash, so look for it first
     backslashed <- isFollowedBy (char '\\')
-    cmd <- option Nothing $ Just <$> readCmdName
+    cmd <- if closing then return Nothing else option Nothing $ Just <$> readCmdName
     when (null prefix && isNothing cmd) $ fail "Expected a command"
 
     case cmd of
@@ -2977,6 +2998,23 @@ readSimpleCommand = called "simple command" $ do
             when (zsh && not backslashed && any assignment prefix && isCommand ["time"] cmd) $
                 parseNoteAtId (getId cmd) ErrorC 1900
                     "zsh doesn't allow 'time' after an assignment. Move it first, as in 'time VAR=value cmd'."
+            -- zsh: nocorrect goes only before a simple command, or before () as in `nocorrect () { ..; }`
+            when (zsh && not backslashed && isCommand ["nocorrect"] cmd) $ do
+                target <- optionMaybe . try . lookAhead $ do
+                    spacing
+                    pos <- getPosition
+                    notFollowedBy2 $ char '(' >> spacing >> char ')'
+                    word <- Nothing <$ (eof <|> void (oneOf "\r\n;&|)"))
+                        <|> Just <$> (zshComplexCommandStart
+                            <|> try (string "time" <* zshWordEnd)
+                            <|> try (string "!" <* zshWordEnd))
+                    return (pos, word)
+                case target of
+                    Just (pos, Nothing) -> parseNoteAt pos ErrorC 4005
+                        "In zsh, nocorrect needs a simple command after it."
+                    Just (pos, Just word) -> parseNoteAt pos ErrorC 4005 $
+                        "In zsh, nocorrect goes only before a simple command, not before '" ++ word ++ "'."
+                    Nothing -> return ()
             -- zsh's integer, float and private declare variables like typeset
             let zshModifiers = if zsh then ["integer", "float", "private"] else []
             -- zsh's nocorrect is a reserved word like time, as in `nocorrect () { ..; }`
@@ -3156,7 +3194,7 @@ prop_readPipeline5 = isOk readPipeline "true | ! true"
 prop_readZshLoneBang1 = isOk readScript "#!/bin/zsh\nfn() { : && ! ; : }"
 prop_readZshLoneBang2 = isOk readScript "#!/bin/zsh\nif true; then\n  : && !\n  :\nfi"
 prop_readZshLoneBang3 = isOk readScript "#!/bin/zsh\nfn() { ! {!} && ! (!) || ! {!} }"
-prop_readZshLoneBang4 = isOk readScript "#!/bin/zsh\n! ! true\n! cat x | grep y"
+prop_readZshLoneBang4 = isOk readScript "#!/bin/zsh\n! cat x | grep y"
 prop_readLoneBangBash = not $ isOk readScript "#!/bin/bash\n: && !\n:"
 readPipeline = do
     unexpecting "keyword/token" readKeyword
@@ -3164,7 +3202,15 @@ readPipeline = do
 
 readBanged parser = do
     pos <- getPosition
+    zsh <- isZsh
+    -- zsh refuses `! ! cmd`, but `! !x` and `!! cmd` are command words there
+    firstBare <- if zsh then isFollowedBy (char '!' >> zshWordEnd) else return False
     (T_Bang id) <- g_Bang
+    when firstBare $ do
+        second <- getPosition
+        secondBare <- isFollowedBy (char '!' >> zshWordEnd)
+        when secondBare $ parseNoteAt second ErrorC 2325
+            "zsh doesn't allow two ! in front of a pipeline: this is a parse error. Use only 0 or 1."
     alone <- isFollowedBy zshLoneBangEnd
     next <- if alone then emptyCommand <* spacing else readBanged parser
     return $ T_Banged id next
@@ -3284,6 +3330,26 @@ zshBareBangHere start input = do
         skipMany $ try $ string "\\\n"
         eof <|> void (oneOf " \t\n;&|<>)") <|> void readZshClosingBrace
     return $ bare && not (afterRecoveredSpace start input here)
+
+-- What zsh reads in command position as the start of a command that is not
+-- simple. Glued words like if[[ or !(x) are ordinary words.
+zshComplexCommandStart = choice [
+        try (string "(("),
+        string "(",
+        string "{",
+        try (string "[[" <* zshWordEnd),
+        try (choice (map (try . string) zshComplexWords) <* zshWordEnd)
+    ]
+  where
+    zshComplexWords = ["coproc", "case", "foreach", "for", "function", "if", "repeat", "select", "until", "while"]
+
+-- A reserved word that ends a list, as in `if x; then y=1 fi`
+zshClosingWord = try $ choice (map (try . string) ["done", "do", "elif", "else", "esac", "fi", "then"]) >> zshWordEnd
+
+-- The end of a word, after unquoted line continuations are removed
+zshWordEnd = do
+    skipMany $ try $ string "\\\n"
+    eof <|> void (lookAhead $ oneOf " \t\r\n;&|<>)")
 
 -- spacing recovers from Unicode spaces that zsh does not treat as word
 -- separators. Only walk the consumed prefix, and only for a candidate bang.

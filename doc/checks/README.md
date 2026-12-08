@@ -9,6 +9,8 @@ zsherlock documents its own codes here and links to these pages in terminal diag
 | [SC4001](SC4001.md) | warning | This runs as a subshell, not as a new case item. Did you forget ;; before it? |
 | [SC4002](SC4002.md) | warning | A grouped glob looks like a builtin count or status. Use an arithmetic expansion to pass the number. |
 | [SC4003](SC4003.md) | error | A bare `!` in command position after a pipe, assignment, or redirection is a zsh syntax error. Use a group to negate one pipeline stage. |
+| [SC4004](SC4004.md) | error | `(`, `((`, `{`, `[[` or a reserved word like `if` after an assignment is a zsh syntax error. Put the assignment inside or on a line of its own. |
+| [SC4005](SC4005.md) | error | zsh's `nocorrect` goes only before a simple command, and needs one. |
 
 They can be turned off like any other code, for example with `# shellcheck disable=SC4001`
 or `--exclude=SC4001`.

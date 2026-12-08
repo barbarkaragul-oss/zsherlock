@@ -1,3 +1,23 @@
+## Unreleased
+zsh parse errors found by zsh-syntax-highlighting's test inputs and adios-404's zsh
+branch (b80de75), checked against zsh 5.9 and written by Claude.
+
+### Added
+- SC4004 (zsh): report `(`, `((`, `{`, `[[` or a reserved word such as `if` in command
+  position after an assignment, as in `foo=bar [[ -n x ]]`, which zsh refuses to parse.
+- SC4005 (zsh): report `nocorrect` before anything but a simple command, or with nothing
+  after it.
+- SC2325 now covers zsh: `! ! cmd` is a parse error there. `! !x` and `!! cmd` are not.
+
+### Fixed
+- zsh: a reserved word that closes a block, such as `fi` or `done`, ends the command after
+  an assignment or redirection, so `if x; then y=1 fi` parses as zsh does.
+- zsh: no SC2283 for `=cmd` after `:`, `command`, `env`, `nice`, `nohup` or `nocorrect`,
+  as in `: =ls`, where zsh expands `=ls` to the path of `ls`.
+
+With these, zsherlock agrees with `zsh -f -n` on 277 of the 287 zsh-syntax-highlighting
+inputs (274 with v1.0.1), and its output on the zsh corpora is unchanged.
+
 ## zsherlock v1.0.1
 One new zsh check, SC4003. Written by Claude; Codex's review found two false
 alarms and two misses, which Codex fixed; reviewed by Gemini Code Assist.
