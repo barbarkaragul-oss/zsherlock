@@ -1,4 +1,4 @@
-## Unreleased
+## zsherlock v1.1.0
 zsh parse errors found by zsh-syntax-highlighting's test inputs and adios-404's zsh
 branch (b80de75), checked against zsh 5.9. Written by Claude; Codex's review found
 false alarms and misses, which Codex fixed. Gemini Code Assist's review on the pull
