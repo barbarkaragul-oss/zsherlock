@@ -1,6 +1,7 @@
 ## Unreleased
 Two changes from a blind reading of 20 corpus files by Claude, Codex and Gemini: all
-three found the bug behind SC4006 and the SC2164 false alarms. Written by Claude.
+three found the bug behind SC4006 and the SC2164 false alarms. Written by Claude; Codex's
+review found 18 cases where the first version was too broad or wrong, fixed by Claude.
 
 ### Added
 - SC4006 (zsh): report `A="${B=default}"` where `A` and `B` differ in one `_`-separated
@@ -8,9 +9,12 @@ three found the bug behind SC4006 and the SC2164 false alarms. Written by Claude
   which sets the default of the wrong variable.
 
 ### Fixed
-- zsh: no SC2164 when `err_return` is on, as with `setopt err_return` or
+- zsh: no SC2164 when `err_return` is on before the `cd`, as with `setopt err_return` or
   `emulate -L zsh -o err_return`: a failing `cd` then returns from the function, or exits
-  at the top level of a script. This removes 13 SC2164 warnings on the zsh corpora.
+  at the top level of a script. It counts only when the nearest earlier command that
+  changes it, in the blocks around the `cd` or before the function's definition, turns
+  it on, and not when the `cd`'s status is tested or hidden (`if`, `!`, `&&`, `||`, a
+  pipeline). `emulate` turns it off. This removes 11 SC2164 warnings on the zsh corpora.
 
 ## zsherlock v1.1.0
 zsh parse errors found by zsh-syntax-highlighting's test inputs and adios-404's zsh

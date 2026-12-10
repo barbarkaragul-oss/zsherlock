@@ -94,9 +94,6 @@ data Parameters = Parameters {
     -- Whether this script has 'set -e' or 'set -o errexit' anywhere.
     -- In zsh, not counting a function that keeps its options local.
     hasErrexit         :: Bool,
-    -- zsh: whether the script turns on err_return, not counting a function
-    -- that keeps its options local
-    hasZshErrReturn    :: Bool,
     -- Whether this script has 'set -f' or 'set -o noglob' anywhere.
     hasNoglob          :: Bool,
     -- Whether this script has 'set -o pipefail' anywhere.
@@ -301,7 +298,6 @@ makeParameters spec = params
         shellType = fromMaybe (determineShell (asFallbackShell spec) root) $ asShellType spec,
         hasAllexport = shellOption (zshSetsOutsideLocalScopes "allexport") containsAllexport,
         hasErrexit = shellOption (zshSetsOutsideLocalScopes "errexit") containsErrexit,
-        hasZshErrReturn = shellType params == Zsh && zshSetsOutsideLocalScopes "errreturn",
         hasNoglob = shellOption zshDisablesGlob containsNoglob,
         hasLastpipe =
             case shellType params of
@@ -819,7 +815,7 @@ zshLocalOptionScopesOf root =
             T_AnonymousFunction id _ body | zshKeepsOptionsLocal commandBuiltins body -> [(id, body)]
             _ -> []
     -- The options that checks ask about at a token, with hasErrexitAt and the like
-    checked change = change `elem` map ZshSetOption ["errexit", "errreturn", "pipefail", "allexport", "ksharrays"]
+    checked change = change `elem` map ZshSetOption ["errexit", "pipefail", "allexport", "ksharrays"]
     -- The functions of the script by name, but not the ones that run emulate
     functions = Map.fromListWith (++) . execWriter $ doAnalysis (tell . function) root
     function t =
@@ -863,9 +859,6 @@ zshSetsLocallyAt params option t =
 hasErrexitAt params t = hasErrexit params || zshSetsLocallyAt params "errexit" t
 hasPipefailAt params t = hasPipefail params || zshSetsLocallyAt params "pipefail" t
 hasAllexportAt params t = hasAllexport params || zshSetsLocallyAt params "allexport" t
--- zsh: err_return makes a failing command return from the function, and exit
--- at the top level of a script
-hasZshErrReturnAt params t = hasZshErrReturn params || zshSetsLocallyAt params "errreturn" t
 
 prop_zshLocalOptions1 =
     not (hasPipefail params) && not (hasErrexit params) && not (hasAllexport params)
@@ -903,15 +896,9 @@ prop_zshLocalOptions3 =
         "outside"]
     named name = head [t | t <- Map.elems (idMap params), getCommandName t == Just name]
 
-prop_zshErrReturn1 =
-    hasZshErrReturn (zshOptionsTest "emulate -L zsh\nsetopt err_return")
-    && hasZshErrReturn (zshOptionsTest "setopt ERR_RETURN")
-    && not (hasZshErrReturn (zshOptionsTest "setopt noerrreturn"))
-    && not (hasZshErrReturn (zshOptionsTest "f() { setopt localoptions errreturn; }"))
-    && hasZshErrReturnAt params (named "inside") && not (hasZshErrReturnAt params (named "outside"))
-  where
-    params = zshOptionsTest "f() { setopt localoptions err_return; inside; }\noutside"
-    named name = head [t | t <- Map.elems (idMap params), getCommandName t == Just name]
+prop_zshOptionChangeErrReturn =
+    zshOptionChange True "no_err_return" == Just (ZshUnsetOption "errreturn")
+    && zshOptionChange True "ERR_RETURN" == Just (ZshSetOption "errreturn")
 prop_zshGeneralOptions1 = hasAllexport params && hasErrexit params && hasPipefail params
   where params = zshOptionsTest "setopt ALL_EXPORT ERR_EXIT PIPE_FAIL"
 prop_zshGeneralOptions2 = all (not . hasPipefail . zshOptionsTest)
