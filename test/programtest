@@ -217,6 +217,20 @@ check_sum() {
   cmp -s "$temp/checksum" "$archive.sha512sum"
 }
 
+# unpack_zip ARCHIVE DIR: GitHub's Windows images may lack unzip; 7-Zip and Python are there.
+unpack_zip() {
+  if command -v unzip > /dev/null
+  then unzip -q "$1" -d "$2"
+  elif command -v 7z > /dev/null
+  then 7z x -bd -y -o"$2" "$1" > /dev/null
+  elif command -v python3 > /dev/null
+  then python3 -m zipfile -e "$1" "$2"
+  elif command -v python > /dev/null
+  then python -m zipfile -e "$1" "$2"
+  else return 1
+  fi
+}
+
 try_archive() {
   local archive=$1 name=${1##*/} dir package package_dir program file
   local tar_name='^(zsherlock-.+)\.(linux|darwin)\.[^.]+\.tar\.(xz|gz)$'
@@ -229,7 +243,7 @@ try_archive() {
       package=${name%.zip}
       package_dir=$dir
       program=$package_dir/zsherlock.exe
-      unzip -q "$archive" -d "$dir" || { fail "can't unpack it"; return; }
+      unpack_zip "$archive" "$dir" || { fail "can't unpack it"; return; }
       ;;
     *)
       [[ $name =~ $tar_name ]] || { fail "unexpected archive name: $name"; return; }
