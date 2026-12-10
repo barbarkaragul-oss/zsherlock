@@ -4,20 +4,24 @@ three found the bug behind SC4006 and the SC2164 false alarms. Written by Claude
 reviews by Codex found cases where it was too broad, which Claude fixed.
 
 ### Added
-- SC4006 (zsh): report `A="${B=default}"` where `A` and `B` differ in one `_`-separated
-  part, as in spaceship-prompt's `SPACESHIP_PERL_ASYNC="${SPACESHIP_PHP_ASYNC=true}"`,
+- SC4006 (zsh): report `A="${B=default}"` where `A` and `B` have three or more
+  `_`-separated parts and differ in one, as in spaceship-prompt's `SPACESHIP_PERL_ASYNC="${SPACESHIP_PHP_ASYNC=true}"`,
   which sets the default of the wrong variable.
 
 ### Fixed
-- zsh: no SC2164 when zsherlock can tell that `err_return` is on at the `cd`, as after
-  `setopt err_return` or `emulate -L zsh -o err_return`: a failing `cd` then returns from the
-  function, or ends the script. The nearest earlier command that may change the option has
-  to turn it on; `emulate` and `eval` count as turning it off. For a `cd` in a function the
-  check goes on before the function's definition, at the script's level only. SC2164 stays
-  when the script may turn the option off, and when the `cd`'s status is tested or doesn't
-  reach the shell: in a condition, after `!`, in `&&` or `||`, in a pipeline of several
-  commands, in the background or in a substitution. A file sourced without `-x` is assumed
-  to leave the option alone. This removes 11 SC2164 warnings on the zsh corpora.
+- zsh: no SC2164 in the simple, common cases where `err_return` is on at the `cd`, so a
+  failing `cd` returns from the function or ends the script: an earlier command in the
+  blocks around the `cd` turns it on, as `setopt err_return` or
+  `emulate -L zsh -o err_return` do, or, for a function defined at the script's top level,
+  a top-level command before the definition. The rule is strict on purpose. SC2164 stays
+  when anything in the script might turn the option off: `emulate`, `eval`, `unsetopt`, a
+  setopt-like command with an argument zsherlock can't read, `$options`, an alias or a
+  function named like one of these. Commands before the one that turns it on, and
+  functions that keep their options local and call none of the script's functions, don't
+  count. SC2164 also stays when the `cd`'s status is tested or doesn't reach the shell: in
+  a condition, after `!`, in `&&` or `||`, in a pipeline of several commands, in the
+  background, a coprocess or a substitution. This removes 11 SC2164 warnings on the zsh
+  corpora.
 
 ## zsherlock v1.1.0
 zsh parse errors found by zsh-syntax-highlighting's test inputs and adios-404's zsh
