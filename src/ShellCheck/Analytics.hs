@@ -7108,6 +7108,18 @@ prop_checkUncheckedCdZshErrReturnPipe = verifyTree checkUncheckedCdPushdPopd "#!
 prop_checkUncheckedCdZshErrReturnAndIf = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nready && cd /tmp\nfoo"
 prop_checkUncheckedCdZshErrReturnOffInIf = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nif :; then setopt no_err_return; fi\ncd /tmp\nfoo"
 prop_checkUncheckedCdZshErrReturnOptionsArray = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\noptions[errreturn]=off\ncd /tmp\nfoo"
+-- Codex's second review
+prop_checkUncheckedCdZshErrReturnDefinedInFunction = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\ndefine() {\n  setopt localoptions err_return\n  worker() { builtin cd /tmp; foo; }\n}\ndefine\nworker"
+prop_checkUncheckedCdZshErrReturnResetBeforeCall = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nworker() { builtin cd /tmp; foo; }\nif :; then emulate -R zsh; fi\nworker"
+prop_checkUncheckedCdZshErrReturnResetInCase = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\ncase yes in yes) emulate -R zsh ;; esac\nbuiltin cd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturnResetInAlways = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\n{ : } always { emulate -R zsh; }\nbuiltin cd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturnEval = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\neval 'unsetopt err_return'\nbuiltin cd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturnBackground = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nbuiltin cd /tmp &\nfoo"
+prop_checkUncheckedCdZshErrReturnSubstitution = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nprint -r -- \"$(builtin cd /tmp; pwd)\"\nfoo"
+prop_checkUncheckedCdZshErrReturnShadowed = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt() { :; }\nsetopt err_return\nbuiltin cd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturnPatternOff = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nunsetopt -m 'errretur[n]'\nbuiltin cd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturnLocalAnonymous = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nf() {\n  () { emulate -L zsh; work; } || return 1\n  builtin cd /tmp\n  foo\n}\nf"
+prop_checkUncheckedCdZshErrReturnAnonymous = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\n() {\n  builtin cd /tmp\n  foo\n}"
 
 checkUncheckedCdPushdPopd params root =
     if shellType params /= Zsh && hasErrexit params then
@@ -7130,38 +7142,83 @@ checkUncheckedCdPushdPopd params root =
     checkElement _ = return ()
     getName t = fromMaybe "" $ getCommandName t
     -- zsh: err_return is on before the cd, so a failing cd returns from the
-    -- function or ends the script. It counts only when the nearest earlier
-    -- command that changes it, walking out through the blocks around the cd and
-    -- from a function to where it is defined, turns it on. emulate turns it off.
-    -- Not when the script turns it off anywhere or sets $options, and not when
-    -- the cd's status is tested or hidden: in a condition, after !, in && or ||,
-    -- or in a pipeline of several commands.
+    -- function or ends the script. The nearest earlier command that may change
+    -- it decides, walking out through the blocks around the cd. It has to turn
+    -- it on; emulate and eval count as turning it off, and so does a block
+    -- before the cd that changes it in this shell, as in a case branch.
+    -- From a function, the walk goes on before where the function is defined,
+    -- only at the script's level, and only when nothing at that level turns it
+    -- off later. Not when the script turns it off anywhere, sets $options, uses
+    -- unsetopt -m or defines its own setopt, and not when the cd's status is
+    -- tested or doesn't reach the shell: in a condition, after !, in && or ||,
+    -- in a pipeline of several commands, in the background or a substitution.
     zshErrReturnStops t =
         shellType params == Zsh && not errReturnTurnedOff && not (testedStatus path)
-            && fromMaybe False (listToMaybe $ mapMaybe errReturnState changesBefore)
+            && case listToMaybe (mapMaybe siblingState siblings) of
+                Just (True, enabler) -> not crossed || not (turnedOffAfter enabler)
+                _ -> False
       where
         path = NE.toList $ getPath (parentMap params) t
-        changesBefore = [change | (child, parent) <- zip path (drop 1 path),
-                                  command <- earlierIn child parent,
-                                  simple <- maybeToList (zshDirectSimpleCommand command),
-                                  change <- reverse (zshCommandOptionChanges simple)]
+        pairs = zip path (drop 1 path)
+        (inside, outside) = break (isNamedFunction . snd) pairs
+        (usable, crossed) =
+            case outside of
+                crossing:outer | not (any (isNamedFunction . snd) outer) -> (inside ++ crossing : outer, True)
+                _ -> (inside, False)
+        siblings = [sibling | (child, parent) <- usable, sibling <- earlierIn child parent]
+    isNamedFunction t = case t of T_Function {} -> True; _ -> False
     earlierIn child parent =
         case find (any (sameToken child)) (getCommandSequences parent) of
             Just commands -> reverse (takeWhile (not . sameToken child) commands)
             Nothing -> []
     sameToken a b = getId a == getId b
+    -- Whether an earlier command turns err_return on (True) or may turn it off
+    siblingState sibling =
+        case zshDirectSimpleCommand sibling of
+            Just simple
+                | isEval simple -> Just (False, sibling)
+                | otherwise -> (\on -> (on, sibling)) <$> listToMaybe (mapMaybe errReturnState $ reverse (zshCommandOptionChanges simple))
+            Nothing | any changesErrReturn (sameShellCommands sibling) -> Just (False, sibling)
+            Nothing -> Nothing
     errReturnState change =
         case change of
             ZshSetOption "errreturn" -> Just True
             ZshUnsetOption "errreturn" -> Just False
             ZshEmulate _ -> Just False
             _ -> Nothing
+    changesErrReturn simple = isEval simple || any (isJust . errReturnState) (zshCommandOptionChanges simple)
+    isEval simple = getCommandName simple == Just "eval"
+    -- The simple commands that run in this shell: not in a function's body,
+    -- a subshell, a substitution, or a function that keeps its options local
+    sameShellCommands t =
+        case t of
+            T_SimpleCommand {} -> [t]
+            T_Function {} -> []
+            T_Subshell {} -> []
+            T_DollarExpansion {} -> []
+            T_Backticked {} -> []
+            T_ProcSub {} -> []
+            T_AnonymousFunction _ _ body | zshKeepsOptionsLocal cdCommandBuiltins body -> []
+            OuterToken _ inner -> concatMap sameShellCommands (foldr (:) [] inner)
+    cdCommandBuiltins = zshMayRunCommandBuiltin root
+    turnedOffAfter enabler =
+        let after = maybe Nothing (Just . snd) $ Map.lookup (getId enabler) (tokenPositions params)
+            later command = fromMaybe True $ do
+                end <- after
+                (start, _) <- Map.lookup (getId command) (tokenPositions params)
+                return $ (posLine start, posColumn start) > (posLine end, posColumn end)
+        in any (\command -> later command && changesErrReturn command && not (turnsOn command))
+               (sameShellCommands root)
+    turnsOn simple = listToMaybe (mapMaybe errReturnState $ reverse (zshCommandOptionChanges simple)) == Just True
     errReturnTurnedOff =
         ZshUnsetOption "errreturn" `elem` zshOptionsInCommands root
-        || not (null $ execWriter $ doAnalysis assignsOptions root)
-    assignsOptions t =
+        || not (null $ execWriter $ doAnalysis offElsewhere root)
+    offElsewhere t =
         case t of
             T_Assignment _ _ "options" _ _ -> tell [()]
+            T_Function _ _ _ name _ | name `elem` ["setopt", "unsetopt", "set", "emulate"] -> tell [()]
+            T_SimpleCommand _ _ (_:args) | getCommandName t == Just "unsetopt"
+                && any (\w -> "-" `isPrefixOf` w && 'm' `elem` w) (map (concat . oversimplify) args) -> tell [()]
             _ -> return ()
     testedStatus path = any tested $ takeWhile (not . isFunctionOrAnonymous . snd) (zip path (drop 1 path))
     tested (child, parent) =
@@ -7170,6 +7227,10 @@ checkUncheckedCdPushdPopd params root =
             T_AndIf {} -> True
             T_OrIf {} -> True
             T_Pipeline _ _ (_:_:_) -> True
+            T_Backgrounded {} -> True
+            T_DollarExpansion {} -> True
+            T_Backticked {} -> True
+            T_ProcSub {} -> True
             T_IfExpression _ branches _ -> any (any (sameToken child) . fst) branches
             T_WhileExpression _ condition _ -> any (sameToken child) condition
             T_UntilExpression _ condition _ -> any (sameToken child) condition
