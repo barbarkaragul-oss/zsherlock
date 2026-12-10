@@ -213,6 +213,7 @@ nodeChecks = [
     ,checkZshCaseItemSubshell
     ,checkZshArithmeticGlob
     ,checkZshMisplacedBang
+    ,checkZshCopiedDefault
     ]
 
 optionalChecks = map fst optionalTreeChecks
@@ -7085,6 +7086,12 @@ prop_checkUncheckedCdZshBeforeReturnOrIf = verifyNotTree checkUncheckedCdPushdPo
 prop_checkUncheckedCdZshBeforeReturnAndIfPipe = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { if x; then ready && cd \"$old\" | cat; return; fi; work; }"
 prop_checkUncheckedCdZshLaterBuiltinErrexit = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { setopt localoptions; cd /missing; work; builtin set -e; }\nf"
 prop_checkUncheckedCdZshEarlierBuiltinErrexit = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { setopt localoptions; builtin set -e; cd /missing; work; }\nf"
+-- zsh: err_return stops a function or script at a failing cd, as errexit does
+prop_checkUncheckedCdZshErrReturn1 = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nemulate -L zsh\nsetopt err_return\nf() { cd /tmp; foo; }\ncd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturn2 = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { setopt localoptions errreturn; cd /tmp; foo; }"
+prop_checkUncheckedCdZshErrReturn3 = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { setopt localoptions errreturn; }\ncd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturn4 = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nunsetopt err_return\ncd /tmp\nfoo"
+prop_checkUncheckedCdBashErrReturn = verifyTree checkUncheckedCdPushdPopd "#!/bin/bash\nshopt -s err_return\ncd /tmp\nfoo"
 
 checkUncheckedCdPushdPopd params root =
     if shellType params /= Zsh && hasErrexit params then
@@ -7098,6 +7105,7 @@ checkUncheckedCdPushdPopd params root =
             && not (isLastCommandInFunction t)
             && not (isCondition $ getPath (parentMap params) t)
             && not (zshCanSuppressOption params "errexit" (hasErrexitAt params t) t)
+            && not (zshCanSuppressOption params "errreturn" (hasZshErrReturnAt params t) t)
             && not (isBeforeZshReturn t) =
                 warnWithFix (getId t) 2164
                     ("Use '" ++ name ++ " ... || exit' or '" ++ name ++ " ... || return' in case " ++ name ++ " fails.")
@@ -10102,6 +10110,53 @@ checkZshArithmeticGlob params t =
     isDecimal "0" = True
     isDecimal (first:rest) = first `elem` ['1'..'9'] && all isDigit rest
     isDecimal _ = False
+
+prop_checkZshCopiedDefault1 = verify checkZshCopiedDefault "#!/bin/zsh\nSPACESHIP_PERL_ASYNC=\"${SPACESHIP_PHP_ASYNC=true}\""
+prop_checkZshCopiedDefault2 = verify checkZshCopiedDefault "#!/bin/zsh\nSPACESHIP_HG_STATUS_STASHED=${SPACESHIP_HG_STATUS_STATUD:=\"$\"}"
+prop_checkZshCopiedDefault3 = verify checkZshCopiedDefault "#!/bin/zsh\nf() { local MY_TOOL_ASYNC=\"${MY_TOOL_SHOW=true}\"; }"
+prop_checkZshCopiedDefault4 = verifyNot checkZshCopiedDefault "#!/bin/zsh\nSPACESHIP_PERL_ASYNC=\"${SPACESHIP_PERL_ASYNC=true}\""
+prop_checkZshCopiedDefault5 = verifyNot checkZshCopiedDefault "#!/bin/zsh\nNVM_DIR_LOCAL=\"${NVM_DIR_HOME:-$HOME}\""
+prop_checkZshCopiedDefault6 = verifyNot checkZshCopiedDefault "#!/bin/zsh\nMY_ASYNC=\"${MY_SHOW=true}\""
+prop_checkZshCopiedDefault7 = verifyNot checkZshCopiedDefault "#!/bin/zsh\nA_B_C=\"${A_X_Y=1}\""
+prop_checkZshCopiedDefault8 = verifyNot checkZshCopiedDefault "#!/bin/zsh\nA_B_C=\"${A_B_X=1} more\""
+prop_checkZshCopiedDefault9 = verifyNot checkZshCopiedDefault "#!/bin/bash\nSPACESHIP_PERL_ASYNC=\"${SPACESHIP_PHP_ASYNC=true}\""
+prop_checkZshCopiedDefault10 = verifyNot checkZshCopiedDefault "#!/bin/zsh\nA_B_C=\"${A_B_C_D=1}\""
+-- A default copied from a block for a similar name, as in spaceship's perl section:
+-- SPACESHIP_PERL_ASYNC="${SPACESHIP_PHP_ASYNC=true}" ignores the user's
+-- SPACESHIP_PERL_ASYNC and sets SPACESHIP_PHP_ASYNC instead. It counts only when
+-- the value is just one ${NAME=default} or ${NAME:=default}, and the two names
+-- have three or more parts split by _ with one part different. ${NAME:-x}
+-- only reads NAME, which is often meant.
+checkZshCopiedDefault params t =
+    when (shellType params == Zsh) $
+        case t of
+            T_Assignment _ _ target [] value ->
+                case defaultOf value of
+                    Just (id, source) | copied target source ->
+                        warn id 4006 $ "This sets the default of " ++ source ++ ", not " ++ target
+                            ++ ". Did you mean ${" ++ target ++ "=...}?"
+                    _ -> return ()
+            _ -> return ()
+  where
+    defaultOf value =
+        case value of
+            T_NormalWord _ [T_DoubleQuoted _ [part]] -> braced part
+            T_NormalWord _ [part] -> braced part
+            _ -> Nothing
+    braced (T_DollarBraced id True content) =
+        let text = concat (oversimplify content)
+            (name, rest) = span isVariableChar text
+        in if not (null name) && any (`isPrefixOf` rest) ["=", ":="]
+            then Just (id, name) else Nothing
+    braced _ = Nothing
+    copied target source =
+        let a = splitParts target
+            b = splitParts source
+        in target /= source && length a >= 3 && length a == length b
+            && length (filter id (zipWith (/=) a b)) == 1
+    splitParts name = case break (== '_') name of
+        (part, _:rest) -> part : splitParts rest
+        (part, []) -> [part]
 
 return []
 runTests =  $( [| $(forAllProperties) (quickCheckWithResult (stdArgs { maxSuccess = 1 }) ) |])

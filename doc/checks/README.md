@@ -11,6 +11,7 @@ zsherlock documents its own codes here and links to these pages in terminal diag
 | [SC4003](SC4003.md) | error | A bare `!` in command position after a pipe, assignment, or redirection is a zsh syntax error. Use a group to negate one pipeline stage. |
 | [SC4004](SC4004.md) | error | `(`, `((`, `{`, `[[` or a reserved word like `if` after an assignment is a zsh syntax error. Put the assignment inside or on a line of its own. |
 | [SC4005](SC4005.md) | error | zsh's `nocorrect` goes only before a simple command, and needs one. |
+| [SC4006](SC4006.md) | warning | This sets the default of another variable. Did you mean ${NAME=...} with the assigned name? |
 
 They can be turned off like any other code, for example with `# shellcheck disable=SC4001`
 or `--exclude=SC4001`.
