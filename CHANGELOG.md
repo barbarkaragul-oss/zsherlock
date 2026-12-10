@@ -1,3 +1,28 @@
+## Unreleased
+Two changes from a blind reading of 20 corpus files by Claude, Codex and Gemini: all
+three found the bug behind SC4006 and the SC2164 false alarms. Written by Claude; two
+reviews by Codex found cases where it was too broad, which Claude fixed.
+
+### Added
+- SC4006 (zsh): report `A="${B=default}"` where `A` and `B` have three or more
+  `_`-separated parts and differ in one, as in spaceship-prompt's `SPACESHIP_PERL_ASYNC="${SPACESHIP_PHP_ASYNC=true}"`,
+  which sets the default of the wrong variable.
+
+### Fixed
+- zsh: no SC2164 in the simple, common cases where `err_return` is on at the `cd`, so a
+  failing `cd` returns from the function or ends the script: an earlier command in the
+  blocks around the `cd` turns it on, as `setopt err_return` or
+  `emulate -L zsh -o err_return` do, or, for a function defined at the script's top level,
+  a top-level command before the definition. The rule is strict on purpose. SC2164 stays
+  when anything in the script might turn the option off: `emulate`, `eval`, `unsetopt`, a
+  setopt-like command with an argument zsherlock can't read, `$options`, an alias or a
+  function named like one of these. Commands before the one that turns it on, and
+  functions that keep their options local and call none of the script's functions, don't
+  count. SC2164 also stays when the `cd`'s status is tested or doesn't reach the shell: in
+  a condition, after `!`, in `&&` or `||`, in a pipeline of several commands, in the
+  background, a coprocess or a substitution. This removes 11 SC2164 warnings on the zsh
+  corpora.
+
 ## zsherlock v1.1.0
 zsh parse errors found by zsh-syntax-highlighting's test inputs and adios-404's zsh
 branch (b80de75), checked against zsh 5.9. Written by Claude; Codex's review found

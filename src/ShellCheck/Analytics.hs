@@ -213,6 +213,7 @@ nodeChecks = [
     ,checkZshCaseItemSubshell
     ,checkZshArithmeticGlob
     ,checkZshMisplacedBang
+    ,checkZshCopiedDefault
     ]
 
 optionalChecks = map fst optionalTreeChecks
@@ -7085,6 +7086,52 @@ prop_checkUncheckedCdZshBeforeReturnOrIf = verifyNotTree checkUncheckedCdPushdPo
 prop_checkUncheckedCdZshBeforeReturnAndIfPipe = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { if x; then ready && cd \"$old\" | cat; return; fi; work; }"
 prop_checkUncheckedCdZshLaterBuiltinErrexit = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { setopt localoptions; cd /missing; work; builtin set -e; }\nf"
 prop_checkUncheckedCdZshEarlierBuiltinErrexit = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { setopt localoptions; builtin set -e; cd /missing; work; }\nf"
+-- zsh: err_return stops a function or script at a failing cd, as errexit does
+prop_checkUncheckedCdZshErrReturn1 = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nemulate -L zsh\nsetopt err_return\nf() { cd /tmp; foo; }\ncd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturn2 = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { setopt localoptions errreturn; cd /tmp; foo; }"
+prop_checkUncheckedCdZshErrReturn3 = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { setopt localoptions errreturn; }\ncd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturn4 = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nunsetopt err_return\ncd /tmp\nfoo"
+prop_checkUncheckedCdBashErrReturn = verifyTree checkUncheckedCdPushdPopd "#!/bin/bash\nshopt -s err_return\ncd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturn5 = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nemulate -LR zsh -o extended_glob -o err_return\nfor d in a b; do cd $d; make; done"
+prop_checkUncheckedCdZshErrReturn6 = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\n{\n  builtin cd \"$dir\"\n  git init -q\n} always {\n  cd /\n}"
+prop_checkUncheckedCdZshErrReturn7 = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nbuiltin set -o err_return\nprobe() { cd /tmp; foo; }\nprobe"
+-- Codex's review: cases where zsh goes on after the failing cd
+prop_checkUncheckedCdZshErrReturnLater = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\ncd /tmp\nfoo\nsetopt err_return"
+prop_checkUncheckedCdZshErrReturnElsewhere = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nf() { { : } always { builtin popd -q; }; foo; }\nf\ng() { setopt err_return; }"
+prop_checkUncheckedCdZshErrReturnSubshell = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\n( setopt err_return )\ncd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturnCaller = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nworker() { cd /tmp; foo; }\nguarded() { setopt localoptions err_return; worker; }\nworker\nguarded"
+prop_checkUncheckedCdZshErrReturnInFunction = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt localoptions\nconfigure() { setopt err_return; }\nconfigure\ncd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturnEmulate = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nprobe() { emulate -L zsh; cd /tmp; foo; }\nprobe"
+prop_checkUncheckedCdZshErrReturnCondition = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nif builtin cd /tmp; print x; then foo; fi"
+prop_checkUncheckedCdZshErrReturnBang = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\n! builtin cd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturnPipe = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nbuiltin cd /tmp | :\nfoo"
+prop_checkUncheckedCdZshErrReturnAndIf = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nready && cd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturnOffInIf = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nif :; then setopt no_err_return; fi\ncd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturnOptionsArray = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\noptions[errreturn]=off\ncd /tmp\nfoo"
+-- Codex's second review
+prop_checkUncheckedCdZshErrReturnDefinedInFunction = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\ndefine() {\n  setopt localoptions err_return\n  worker() { builtin cd /tmp; foo; }\n}\ndefine\nworker"
+prop_checkUncheckedCdZshErrReturnResetBeforeCall = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nworker() { builtin cd /tmp; foo; }\nif :; then emulate -R zsh; fi\nworker"
+prop_checkUncheckedCdZshErrReturnResetInCase = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\ncase yes in yes) emulate -R zsh ;; esac\nbuiltin cd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturnResetInAlways = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\n{ : } always { emulate -R zsh; }\nbuiltin cd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturnEval = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\neval 'unsetopt err_return'\nbuiltin cd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturnBackground = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nbuiltin cd /tmp &\nfoo"
+prop_checkUncheckedCdZshErrReturnSubstitution = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nprint -r -- \"$(builtin cd /tmp; pwd)\"\nfoo"
+prop_checkUncheckedCdZshErrReturnShadowed = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt() { :; }\nsetopt err_return\nbuiltin cd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturnPatternOff = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nunsetopt -m 'errretur[n]'\nbuiltin cd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturnLocalAnonymous = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nf() {\n  () { emulate -L zsh; work; } || return 1\n  builtin cd /tmp\n  foo\n}\nf"
+prop_checkUncheckedCdZshErrReturnAnonymous = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\n() {\n  builtin cd /tmp\n  foo\n}"
+-- Codex's third review
+prop_checkUncheckedCdZshErrReturnAnonymousDefinition = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\n() {\n  setopt local_options err_return\n  worker() { builtin cd /tmp; foo; }\n}\nworker"
+prop_checkUncheckedCdZshErrReturnCallerEmulate = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nworker() { builtin cd /tmp; foo; }\nrun() { emulate -L zsh; worker; }\nrun"
+prop_checkUncheckedCdZshErrReturnIfCondition = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nif emulate -R zsh; then builtin cd /tmp; foo; fi"
+prop_checkUncheckedCdZshErrReturnCaseArm = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\ncase yes in yes) emulate -R zsh; builtin cd /tmp; foo;; esac"
+prop_checkUncheckedCdZshErrReturnLoopTurn = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nfor turn in 1 2; do if [[ $turn == 2 ]]; then builtin cd /tmp; foo; fi; emulate -R zsh; done"
+prop_checkUncheckedCdZshErrReturnAlias = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nalias setopt=':'\nsetopt err_return\nbuiltin cd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturnDynamic = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nmode=zsh\nemulate -R \"$mode\"\nbuiltin cd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturnDynamicOption = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nsetopt \"$option\"\nbuiltin cd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturnCoproc = verifyTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\ncoproc builtin cd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturnSetArgs = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nsetopt err_return\nset -- \"$@\" x\nbuiltin cd /tmp\nfoo"
+prop_checkUncheckedCdZshErrReturnBeforeEnabler = verifyNotTree checkUncheckedCdPushdPopd "#!/bin/zsh\nemulate -L zsh\nsetopt err_return\nf() { builtin cd /tmp; foo; }\nf"
 
 checkUncheckedCdPushdPopd params root =
     if shellType params /= Zsh && hasErrexit params then
@@ -7098,6 +7145,7 @@ checkUncheckedCdPushdPopd params root =
             && not (isLastCommandInFunction t)
             && not (isCondition $ getPath (parentMap params) t)
             && not (zshCanSuppressOption params "errexit" (hasErrexitAt params t) t)
+            && not (zshErrReturnStops t)
             && not (isBeforeZshReturn t) =
                 warnWithFix (getId t) 2164
                     ("Use '" ++ name ++ " ... || exit' or '" ++ name ++ " ... || return' in case " ++ name ++ " fails.")
@@ -7105,6 +7153,128 @@ checkUncheckedCdPushdPopd params root =
         where name = getName t
     checkElement _ = return ()
     getName t = fromMaybe "" $ getCommandName t
+    -- zsh: err_return is on at the cd, so a failing cd returns from the
+    -- function or ends the script. This is kept simple and strict:
+    -- * An earlier command in the blocks around the cd turns it on, as
+    --   setopt err_return or emulate -L zsh -o err_return does. From a named
+    --   function this may also be a command of the script's top level before
+    --   the definition, when the function is defined at the top level.
+    -- * Nothing in the script may turn it off: no emulate, eval, unsetopt,
+    --   setopt-like command with an argument it can't read, unsetopt -m,
+    --   $options assignment, alias or function named like one of these. Allowed
+    --   are the commands before the one that turns it on in its own list, and
+    --   those in a function that keeps its options local and calls none of
+    --   the script's functions.
+    -- * The cd's status is not tested and reaches the shell: not in a
+    --   condition, after !, in && or ||, in a pipeline of several commands, in
+    --   the background, a coprocess or a substitution.
+    zshErrReturnStops t =
+        shellType params == Zsh && not errReturnMayBeOffAnywhere && not (testedStatus path)
+            && case enabler of
+                Just (_, allowed) -> not (any (killsAfter allowed) errReturnKillers)
+                Nothing -> False
+      where
+        path = NE.toList $ getPath (parentMap params) t
+        pairs = zip path (drop 1 path)
+        (inside, outside) = break (isNamedFunction . snd) pairs
+        -- The earlier commands that run before the cd, nearest first, as the
+        -- rest of their own list after each one
+        chains = [earlierIn child parent | (child, parent) <- inside]
+            ++ case outside of
+                _:outer -> case break (isScript . snd) outer of
+                    (wrappers, (child, script):_) | all (isWrapper . snd) wrappers -> [earlierIn child script]
+                    _ -> []
+                _ -> []
+        enabler = listToMaybe [(command, older) | chain <- chains, (command, older) <- zip chain (drop 1 (tailsOf chain)), turnsOn command]
+        tailsOf l = l : case l of [] -> []; _:rest -> tailsOf rest
+        killsAfter allowed killer =
+            let ids = map getId (NE.toList $ getPath (parentMap params) killer)
+            in not (any ((`elem` ids) . getId) allowed) && not (inQuietFunction (filter (`notElem` map getId path) ids))
+    isNamedFunction t = case t of T_Function {} -> True; _ -> False
+    isScript t = case t of T_Script {} -> True; _ -> False
+    isWrapper t = case t of
+        T_Annotation {} -> True
+        T_Redirecting {} -> True
+        T_Pipeline _ [] [_] -> True
+        _ -> False
+    earlierIn child parent =
+        case find (any (sameToken child)) (getCommandSequences parent) of
+            Just commands -> reverse (takeWhile (not . sameToken child) commands)
+            Nothing -> []
+    sameToken a b = getId a == getId b
+    errReturnState change =
+        case change of
+            ZshSetOption "errreturn" -> Just True
+            ZshUnsetOption "errreturn" -> Just False
+            ZshEmulate _ -> Just False
+            _ -> Nothing
+    netErrReturn simple = listToMaybe $ mapMaybe errReturnState $ reverse (zshCommandOptionChanges simple)
+    turnsOn command = maybe False ((== Just True) . netErrReturn) (zshDirectSimpleCommand command)
+    optionCommands = ["setopt", "unsetopt", "set", "emulate"]
+    -- The name of a command after builtin or command, and its arguments
+    commandWords simple =
+        case simple of
+            T_SimpleCommand _ _ (w:rest) | getLiteralString w `elem` [Just "builtin", Just "command"] -> named rest
+            T_SimpleCommand _ _ words -> named words
+            _ -> Nothing
+      where
+        named (w:rest) = (\name -> (name, rest)) <$> getLiteralString w
+        named [] = Nothing
+    -- The simple commands that may turn err_return off, or whose effect on it
+    -- is unknown
+    errReturnKillers = execWriter $ doAnalysis killer root
+    killer t =
+        case commandWords t of
+            Just ("eval", _) -> tell [t]
+            Just (name, args) | name `elem` optionCommands ->
+                when (netErrReturn t /= Just True && (netErrReturn t == Just False || unreadable name args)) $ tell [t]
+            _ -> return ()
+    unreadable name args =
+        case name of
+            "set" -> any (isNothing . getLiteralString) (take 1 args)
+                || or [isNothing (getLiteralString next) | (flag, next) <- zip args (drop 1 args),
+                                                         maybe False (\f -> "-" `isPrefixOf` f || "+" `isPrefixOf` f) (getLiteralString flag),
+                                                         maybe False ('o' `elem`) (getLiteralString flag)]
+            "unsetopt" -> any (isNothing . getLiteralString) args || any (maybe False (\w -> "-" `isPrefixOf` w && 'm' `elem` w) . getLiteralString) args
+            _ -> any (isNothing . getLiteralString) args
+    scriptFunctions = execWriter $ doAnalysis (\t -> case t of T_Function _ _ _ name _ -> tell [name]; _ -> return ()) root
+    cdCommandBuiltins = zshMayRunCommandBuiltin root
+    -- A function that keeps its options local and calls none of the script's
+    -- functions can't turn err_return off for the cd
+    inQuietFunction ids = any quiet [t | id <- ids, Just t <- [Map.lookup id (idMap params)]]
+      where
+        quiet t =
+            case t of
+                T_Function _ _ _ _ body -> quietBody body
+                T_AnonymousFunction _ _ body -> quietBody body
+                _ -> False
+        quietBody body = zshKeepsOptionsLocal cdCommandBuiltins body
+            && not (any (`elem` scriptFunctions) [name | T_SimpleCommand _ _ (w:_) <- universe body, Just name <- [getLiteralString w]])
+        universe t = execWriter $ doAnalysis (\x -> tell [x]) t
+    errReturnMayBeOffAnywhere = not (null $ execWriter $ doAnalysis offAnywhere root)
+    offAnywhere t =
+        case t of
+            T_Assignment _ _ "options" _ _ -> tell [()]
+            T_Function _ _ _ name _ | name `elem` ("eval" : "builtin" : "command" : optionCommands) -> tell [()]
+            T_SimpleCommand {} | fmap fst (commandWords t) == Just "alias" -> tell [()]
+            _ -> return ()
+    testedStatus path = any tested $ takeWhile (not . isFunctionOrAnonymous . snd) (zip path (drop 1 path))
+    tested (child, parent) =
+        case parent of
+            T_Banged {} -> True
+            T_AndIf {} -> True
+            T_OrIf {} -> True
+            T_Pipeline _ _ (_:_:_) -> True
+            T_Backgrounded {} -> True
+            T_CoProc {} -> True
+            T_CoProcBody {} -> True
+            T_DollarExpansion {} -> True
+            T_Backticked {} -> True
+            T_ProcSub {} -> True
+            T_IfExpression _ branches _ -> any (any (sameToken child) . fst) branches
+            T_WhileExpression _ condition _ -> any (sameToken child) condition
+            T_UntilExpression _ condition _ -> any (sameToken child) condition
+            _ -> False
     isLastCommandInFunction t =
         go $ NE.tail $ getPath (parentMap params) t
       where
@@ -10102,6 +10272,58 @@ checkZshArithmeticGlob params t =
     isDecimal "0" = True
     isDecimal (first:rest) = first `elem` ['1'..'9'] && all isDigit rest
     isDecimal _ = False
+
+prop_checkZshCopiedDefault1 = verify checkZshCopiedDefault "#!/bin/zsh\nSPACESHIP_PERL_ASYNC=\"${SPACESHIP_PHP_ASYNC=true}\""
+prop_checkZshCopiedDefault2 = verify checkZshCopiedDefault "#!/bin/zsh\nSPACESHIP_HG_STATUS_STASHED=${SPACESHIP_HG_STATUS_STATUD:=\"$\"}"
+prop_checkZshCopiedDefault3 = verify checkZshCopiedDefault "#!/bin/zsh\nf() { local MY_TOOL_ASYNC=\"${MY_TOOL_SHOW=true}\"; }"
+prop_checkZshCopiedDefault4 = verifyNot checkZshCopiedDefault "#!/bin/zsh\nSPACESHIP_PERL_ASYNC=\"${SPACESHIP_PERL_ASYNC=true}\""
+prop_checkZshCopiedDefault5 = verifyNot checkZshCopiedDefault "#!/bin/zsh\nNVM_DIR_LOCAL=\"${NVM_DIR_HOME:-$HOME}\""
+prop_checkZshCopiedDefault6 = verifyNot checkZshCopiedDefault "#!/bin/zsh\nMY_ASYNC=\"${MY_SHOW=true}\""
+prop_checkZshCopiedDefault7 = verifyNot checkZshCopiedDefault "#!/bin/zsh\nA_B_C=\"${A_X_Y=1}\""
+prop_checkZshCopiedDefault8 = verifyNot checkZshCopiedDefault "#!/bin/zsh\nA_B_C=\"${A_B_X=1} more\""
+prop_checkZshCopiedDefault9 = verifyNot checkZshCopiedDefault "#!/bin/bash\nSPACESHIP_PERL_ASYNC=\"${SPACESHIP_PHP_ASYNC=true}\""
+prop_checkZshCopiedDefault10 = verifyNot checkZshCopiedDefault "#!/bin/zsh\nA_B_C=\"${A_B_C_D=1}\""
+prop_checkZshCopiedDefault11 = verifyNot checkZshCopiedDefault "#!/bin/zsh\nAPP_UI_TITLE+=\"${APP_UI_SUFFIX=-demo}\""
+prop_checkZshCopiedDefault12 = verifyNot checkZshCopiedDefault "#!/bin/zsh\n_APP_BG=\"${_APP_FG=black}\""
+prop_checkZshCopiedDefault13 = verify checkZshCopiedDefault "#!/bin/zsh\n_MY_APP_BG=\"${_MY_APP_FG=black}\""
+-- A default copied from a block for a similar name, as in spaceship's perl section:
+-- SPACESHIP_PERL_ASYNC="${SPACESHIP_PHP_ASYNC=true}" ignores the user's
+-- SPACESHIP_PERL_ASYNC and sets SPACESHIP_PHP_ASYNC instead. It counts only when
+-- the value is just one ${NAME=default} or ${NAME:=default}, and the two names
+-- have three or more parts split by _ with one part different. ${NAME:-x}
+-- only reads NAME, which is often meant.
+checkZshCopiedDefault params t =
+    when (shellType params == Zsh) $
+        case t of
+            T_Assignment _ Assign target [] value ->
+                case defaultOf value of
+                    Just (id, source, op) | copied target source ->
+                        warn id 4006 $ "This sets the default of " ++ source ++ ", not " ++ target
+                            ++ ". Did you mean ${" ++ target ++ op ++ "...}?"
+                    _ -> return ()
+            _ -> return ()
+  where
+    defaultOf value =
+        case value of
+            T_NormalWord _ [T_DoubleQuoted _ [part]] -> braced part
+            T_NormalWord _ [part] -> braced part
+            _ -> Nothing
+    braced (T_DollarBraced id True content) =
+        let text = concat (oversimplify content)
+            (name, rest) = span isVariableChar text
+        in case filter (`isPrefixOf` rest) ["=", ":="] of
+            op:_ | not (null name) -> Just (id, name, op)
+            _ -> Nothing
+    braced _ = Nothing
+    copied target source =
+        let a = splitParts target
+            b = splitParts source
+        in target /= source && length a >= 3 && length a == length b
+            && length (filter id (zipWith (/=) a b)) == 1
+    splitParts = filter (not . null) . split
+    split name = case break (== '_') name of
+        (part, _:rest) -> part : split rest
+        (part, []) -> [part]
 
 return []
 runTests =  $( [| $(forAllProperties) (quickCheckWithResult (stdArgs { maxSuccess = 1 }) ) |])

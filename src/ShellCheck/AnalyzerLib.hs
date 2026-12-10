@@ -757,7 +757,8 @@ zshOptionChange on rawName =
   where
     knownOptions = ["shwordsplit", "globsubst", "ksharrays", "multios", "extendedglob", "localoptions",
                     "allexport", "errexit", "glob", "pipefail", "shoptionletters", "globassign", "equals",
-                    "unset", "posixbuiltins", "promptsubst", "shnullcmd", "cshnullcmd", "bareglobqual"]
+                    "unset", "posixbuiltins", "promptsubst", "shnullcmd", "cshnullcmd", "bareglobqual",
+                    "errreturn"]
 
 zshChange on name = if on then ZshSetOption name else ZshUnsetOption name
 
@@ -895,6 +896,9 @@ prop_zshLocalOptions3 =
         "outside"]
     named name = head [t | t <- Map.elems (idMap params), getCommandName t == Just name]
 
+prop_zshOptionChangeErrReturn =
+    zshOptionChange True "no_err_return" == Just (ZshUnsetOption "errreturn")
+    && zshOptionChange True "ERR_RETURN" == Just (ZshSetOption "errreturn")
 prop_zshGeneralOptions1 = hasAllexport params && hasErrexit params && hasPipefail params
   where params = zshOptionsTest "setopt ALL_EXPORT ERR_EXIT PIPE_FAIL"
 prop_zshGeneralOptions2 = all (not . hasPipefail . zshOptionsTest)
