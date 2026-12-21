@@ -334,8 +334,12 @@ makeParameters spec = params
             shellType params == Zsh && containsZshOption ["globsubst"] ["sh", "ksh", "csh"] root,
         hasZshExtendedGlob =
             shellType params == Zsh && (not (hasShebang root) || zshSets "extendedglob"),
+        -- The last change outside local scopes counts: unsetopt and emulate turn it off
         hasZshPersistentExtendedGlob =
-            shellType params == Zsh && (not (hasShebang root) || zshSetsOutsideLocalScopes "extendedglob"),
+            shellType params == Zsh &&
+                case filter changesExtendedGlob zshPersistentChanges of
+                    [] -> not (hasShebang root)
+                    changes -> last changes == ZshSetOption "extendedglob",
         zshAutoloadCall =
             if shellType params == Zsh then zshAutoloadSelfCall (asFilename spec) root else Nothing,
         hasZshMultios =
@@ -413,6 +417,8 @@ makeParameters spec = params
     -- An option set in a function that keeps its options local is on only
     -- there: checks ask about it per token, with hasErrexitAt and the like.
     zshSetsOutsideLocalScopes option = ZshSetOption option `elem` zshPersistentChanges
+    changesExtendedGlob c =
+        c `elem` [ZshSetOption "extendedglob", ZshUnsetOption "extendedglob"] || isZshEmulation c
     zshPersistentChanges = zshScriptOptionChanges root ++ zshOptionsOutsideLocalScopes root
     -- A local glob change should not suppress warnings elsewhere. Use the
     -- stream that tracks persistent changes and the active option letters.
@@ -868,7 +874,15 @@ hasAllexportAt params t = hasAllexport params || zshSetsLocallyAt params "allexp
 -- zsh: whether EXTENDED_GLOB is on at a token: for the whole script, or in a
 -- function around it that keeps its options local and turns it on
 zshExtendedGlobAt params t =
-    hasZshPersistentExtendedGlob params || zshSetsLocallyAt params "extendedglob" t
+    zshSetsLocallyAt params "extendedglob" t
+        || hasZshPersistentExtendedGlob params && not emulatesAround
+  where
+    -- emulate in the function around the token resets the options, as in
+    -- `f() { emulate -L zsh; .. }`
+    emulatesAround =
+        case [body | T_Function _ _ _ _ body <- NE.toList $ getPath (parentMap params) t] of
+            body:_ -> any isZshEmulation $ concatMap zshCommandOptionChanges (zshOwnTokens body)
+            [] -> False
 
 prop_zshLocalOptions1 =
     not (hasPipefail params) && not (hasErrexit params) && not (hasAllexport params)

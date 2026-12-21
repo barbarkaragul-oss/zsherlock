@@ -10361,6 +10361,14 @@ prop_checkZshShortestRepeatLocal1 = verifyNot checkZshShortestRepeat "#!/bin/zsh
 prop_checkZshShortestRepeatLocal2 = verify checkZshShortestRepeat "#!/bin/zsh\nf() { setopt localoptions extendedglob; v=${(M)x#a#}; }"
 prop_checkZshShortestRepeatLocal3 = verify checkZshShortestRepeat "#!/bin/zsh\nf() { emulate -L zsh -o extendedglob; v=${(M)x#a#}; }"
 prop_checkZshShortestRepeatLocal4 = verify checkZshShortestRepeat "#!/bin/zsh\nf() { setopt extendedglob; }\nf\nv=${(M)x#a#}"
+prop_checkZshShortestRepeatGroup2 = verifyNot checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${(M)x#((|a))##} ${(M)x%((a|))##}"
+prop_checkZshShortestRepeatAnchor = verifyNot checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${(M)x%a##(#s)} ${(M)x#a#(#e)}"
+prop_checkZshShortestRepeatFlags2 = verify checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${(M)x#a##(#i)}"
+prop_checkZshShortestRepeatLocal5 = verifyNot checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nunsetopt extendedglob\nv=${(M)x#a#}"
+prop_checkZshShortestRepeatLocal6 = verify checkZshShortestRepeat "#!/bin/zsh\nunsetopt extendedglob\nsetopt extendedglob\nv=${(M)x#a#}"
+prop_checkZshShortestRepeatLocal7 = verifyNot checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nf() { emulate -L zsh; v=${(M)x#a#}; }"
+prop_checkZshShortestRepeatLocal8 = verify checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nf() { emulate -L zsh; setopt extendedglob; v=${(M)x#a#}; }"
+prop_checkZshShortestRepeatLocal9 = verifyNot checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nemulate zsh\nv=${(M)x#a#}"
 prop_checkZshShortestRepeat1 = verify checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${(M)${\"$(python -V 2>&1)\":7}#[^.]##.[^.]##}"
 prop_checkZshShortestRepeat2 = verify checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${x#[[:space:]]#}"
 prop_checkZshShortestRepeat3 = verify checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${(M)x%[0-9]##}"
@@ -10400,17 +10408,26 @@ checkZshShortestRepeat params t =
         rest <- afterReference (dropFlags text)
         case rest of
             '#':'#':_ -> Nothing
-            '#':pattern | plain pattern -> trailing pattern >>= \(e, n) -> return ("#", e, n)
+            '#':pattern | plain pattern -> trailing (dropTrailingFlags pattern) >>= \(e, n) -> return ("#", e, n)
             '%':'%':_ -> Nothing
             '%':pattern | plain pattern -> leading (dropGlobFlags pattern) >>= \(e, n) -> return ("%", e, n)
             _ -> Nothing
 
-    -- ^ and ~ change what the whole pattern matches, as in ^a# or a~b#
-    plain s = case s of
+    -- ^ and ~ change what the whole pattern matches, as in ^a# or a~b#, and
+    -- (#s) and (#e) anchor it, as in a##(#s)
+    plain s = not ("(#s" `isInfixOf` s || "(#e" `isInfixOf` s) && noExclusion s
+    noExclusion s = case s of
         [] -> True
-        '\\':_:rest -> plain rest
-        '[':rest -> maybe True plain (closing '[' ']' (dropBracketStart rest))
-        c:rest -> c `notElem` "~^" && plain rest
+        '\\':_:rest -> noExclusion rest
+        '[':rest -> maybe True noExclusion (closing '[' ']' (dropBracketStart rest))
+        c:rest -> c `notElem` "~^" && noExclusion rest
+
+    -- Glob flags such as (#i) at the end match no characters, as in a##(#i)
+    dropTrailingFlags s
+        | not (null s) && last s == ')'
+        , Just n <- openingIndex '(' ')' s
+        , "(#" `isPrefixOf` drop n s = dropTrailingFlags (take n s)
+        | otherwise = s
 
     -- Glob flags such as (#i) match no characters
     dropGlobFlags s = case s of
@@ -10418,7 +10435,8 @@ checkZshShortestRepeat params t =
         _ -> s
 
     -- A group with an empty alternative can match nothing, as in (|a)##
-    emptyAlternative e = "(|" `isPrefixOf` e || "|)" `isSuffixOf` e || "||" `isInfixOf` e
+    -- (also a group inside it, as in ((|a))##)
+    emptyAlternative e = "(|" `isInfixOf` e || "|)" `isInfixOf` e || "||" `isInfixOf` e
 
     -- A number range such as <-> or <1-10>
     numberRange e = case e of
