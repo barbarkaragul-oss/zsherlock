@@ -10073,7 +10073,14 @@ prop_checkZshNocorrect = all (verifyZshParseCode 4005 1)
         , "#!/bin/zsh\n( nocorrect )"
         , "#!/bin/zsh\n(nocorrect)"
         , "#!/bin/zsh\ncase a in a) nocorrect ;; esac"
-        , "#!/bin/zsh\ncase a in a) nocorrect;& b) : ;; esac" ]
+        , "#!/bin/zsh\ncase a in a) nocorrect;& b) : ;; esac"
+        , "#!/bin/zsh\nif nocorrect; then :; fi"
+        , "#!/bin/zsh\nwhile nocorrect\ndo :; done"
+        , "#!/bin/zsh\nif :; then :; elif nocorrect; then :; fi"
+        , "#!/bin/zsh\nx=`nocorrect`" ]
+    && all (verifyZshParseCode 4005 1)
+        [ "#!/bin/zsh\nif true; then nocorrect; fi"
+        , "#!/bin/zsh\nfor i in 1; do nocorrect; done" ]
     && verifyZshParseCode 4005 0 "#!/bin/bash\nnocorrect [[ x ]]"
 
 prop_checkZshDoubleBang = all (verifyZshParseCode 2325 1)
@@ -10345,6 +10352,15 @@ checkZshCopiedDefault params t =
         (part, _:rest) -> part : split rest
         (part, []) -> [part]
 
+prop_checkZshShortestRepeatGroup = verifyNot checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${(M)x#(|a)##} ${(M)x%(a|)#} ${(M)x#(a||b)##}"
+prop_checkZshShortestRepeatNot = verifyNot checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${(M)x#^a#} ${(M)x#a~b#} ${(M)x%^a#b}"
+prop_checkZshShortestRepeatFlags = verify checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${(M)x%(#i)a#}"
+prop_checkZshShortestRepeatRange1 = verify checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${(M)x%<->##}"
+prop_checkZshShortestRepeatRange2 = verify checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${(M)x#a<1-9>#}"
+prop_checkZshShortestRepeatLocal1 = verifyNot checkZshShortestRepeat "#!/bin/zsh\nf() { setopt localoptions extendedglob; }\nf\nv=${(M)x#a#}"
+prop_checkZshShortestRepeatLocal2 = verify checkZshShortestRepeat "#!/bin/zsh\nf() { setopt localoptions extendedglob; v=${(M)x#a#}; }"
+prop_checkZshShortestRepeatLocal3 = verify checkZshShortestRepeat "#!/bin/zsh\nf() { emulate -L zsh -o extendedglob; v=${(M)x#a#}; }"
+prop_checkZshShortestRepeatLocal4 = verify checkZshShortestRepeat "#!/bin/zsh\nf() { setopt extendedglob; }\nf\nv=${(M)x#a#}"
 prop_checkZshShortestRepeat1 = verify checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${(M)${\"$(python -V 2>&1)\":7}#[^.]##.[^.]##}"
 prop_checkZshShortestRepeat2 = verify checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${x#[[:space:]]#}"
 prop_checkZshShortestRepeat3 = verify checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${(M)x%[0-9]##}"
@@ -10365,7 +10381,7 @@ prop_checkZshShortestRepeat14 = verifyNot checkZshShortestRepeat "#!/bin/zsh\nse
 -- possible: never for X#, once for X##. ${(M)${"$(python -V 2>&1)":7}#[^.]##.[^.]##}
 -- in oh-my-zsh's python plugin gave 3.1 for Python 3.12: ## was meant.
 checkZshShortestRepeat params t =
-    when (shellType params == Zsh && hasZshExtendedGlob params) $
+    when (shellType params == Zsh && zshExtendedGlobAt params t) $
         case t of
             T_DollarBraced id True content@(T_NormalWord _ parts)
                 | not (null parts) && unquoted (last parts) && unquoted (head parts) ->
@@ -10384,10 +10400,32 @@ checkZshShortestRepeat params t =
         rest <- afterReference (dropFlags text)
         case rest of
             '#':'#':_ -> Nothing
-            '#':pattern -> trailing pattern >>= \(e, n) -> return ("#", e, n)
+            '#':pattern | plain pattern -> trailing pattern >>= \(e, n) -> return ("#", e, n)
             '%':'%':_ -> Nothing
-            '%':pattern -> leading pattern >>= \(e, n) -> return ("%", e, n)
+            '%':pattern | plain pattern -> leading (dropGlobFlags pattern) >>= \(e, n) -> return ("%", e, n)
             _ -> Nothing
+
+    -- ^ and ~ change what the whole pattern matches, as in ^a# or a~b#
+    plain s = case s of
+        [] -> True
+        '\\':_:rest -> plain rest
+        '[':rest -> maybe True plain (closing '[' ']' (dropBracketStart rest))
+        c:rest -> c `notElem` "~^" && plain rest
+
+    -- Glob flags such as (#i) match no characters
+    dropGlobFlags s = case s of
+        '(':'#':rest | Just after <- closing '(' ')' rest -> dropGlobFlags after
+        _ -> s
+
+    -- A group with an empty alternative can match nothing, as in (|a)##
+    emptyAlternative e = "(|" `isPrefixOf` e || "|)" `isSuffixOf` e || "||" `isInfixOf` e
+
+    -- A number range such as <-> or <1-10>
+    numberRange e = case e of
+        '<':rest@(_:_) | last rest == '>' ->
+            let inner = init rest
+            in all (\c -> isDigit c || c == '-') inner && length (filter (== '-') inner) == 1
+        _ -> False
 
     dropFlags ('(':rest) = drop 1 (dropWhile (/= ')') rest)
     dropFlags s = s
@@ -10428,8 +10466,9 @@ checkZshShortestRepeat params t =
         ')' -> do
             n <- openingIndex '(' ')' base
             let e = drop n base
-            guard $ not ("(#" `isPrefixOf` e)
+            guard $ not ("(#" `isPrefixOf` e) && not (emptyAlternative e)
             return e
+        '>' | Just n <- openingIndex '<' '>' base, numberRange (drop n base) -> Just (drop n base)
         c | c `elem` "*?" -> Just [c]
         c -> Just [c]
 
@@ -10456,7 +10495,11 @@ checkZshShortestRepeat params t =
         '(':'#':_ -> Nothing
         '(':rest -> do
             after <- closing '(' ')' rest
-            return (take (length s - length after) s, after)
+            let e = take (length s - length after) s
+            guard . not $ emptyAlternative e
+            return (e, after)
+        '<':rest | (inner, '>':after) <- break (== '>') rest, numberRange ("<" ++ inner ++ ">") ->
+            Just ("<" ++ inner ++ ">", after)
         '\\':_ -> Nothing
         c:rest | c `notElem` "#~^" -> Just ([c], rest)
         _ -> Nothing

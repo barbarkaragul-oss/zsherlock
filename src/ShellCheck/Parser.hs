@@ -3370,7 +3370,12 @@ zshNocorrectProblem = do
     pos <- getPosition
     -- Only contiguous () starts the anonymous-function form.
     notFollowedBy2 (string "()")
-    word <- Nothing <$ commandEnd
+    -- zsh accepts a bare nocorrect at the end of a backtick substitution,
+    -- but not at the end of a file
+    contexts <- getCurrentContexts
+    let inBackticks = not $ null [() | ContextName _ "backtick expansion" <- contexts]
+    let commandEnd = (guard (not inBackticks) >> eof) <|> void (oneOf "\r\n|") <|> singleSemicolon <|> ampersandSeparator
+    word <- Nothing <$ (notFollowedBy2 conditionEnd >> commandEnd)
         <|> Just <$> (zshComplexCommandStart
             <|> try (zshUnquotedSpelling "time" >> zshWordEnd >> return "time")
             <|> try (string "!" <* zshWordEnd))
@@ -3378,10 +3383,16 @@ zshNocorrectProblem = do
   where
     -- zsh accepts a bare nocorrect before ) and before ;; ;& or ;| in a case,
     -- as in `( nocorrect )`, but not before a single ;
-    commandEnd = eof <|> void (oneOf "\r\n|") <|> singleSemicolon <|> ampersandSeparator
     singleSemicolon = try $ char ';' >> notFollowedBy2 (oneOf ";&|")
     -- Combined redirections include &>, &>> and &>|.
     ampersandSeparator = try $ char '&' >> notFollowedBy2 (char '>')
+    -- zsh also accepts it as the condition of if, elif, while or until, as in
+    -- `if nocorrect; then`
+    conditionEnd = try $ do
+        oneOf ";\r\n"
+        skipMany (oneOf " \t\r\n;")
+        choice [try (string "then"), try (string "do")]
+        zshWordEnd
 
 -- spacing recovers from Unicode spaces that zsh does not treat as word
 -- separators. Only walk the consumed prefix, and only for a candidate bang.

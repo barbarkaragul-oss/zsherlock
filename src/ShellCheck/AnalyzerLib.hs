@@ -113,6 +113,9 @@ data Parameters = Parameters {
     -- Whether zsh's EXTENDED_GLOB syntax is expected to work: the script
     -- sets the option, or the shebang-less file is assumed to be sourced.
     hasZshExtendedGlob :: Bool,
+    -- The same, leaving out functions that keep their options local: ask
+    -- zshExtendedGlobAt about a token
+    hasZshPersistentExtendedGlob :: Bool,
     -- zsh: the command at the end of a file in the form of an autoloaded
     -- function, which calls the function of the file's name with "$@"
     zshAutoloadCall :: Maybe Id,
@@ -331,6 +334,8 @@ makeParameters spec = params
             shellType params == Zsh && containsZshOption ["globsubst"] ["sh", "ksh", "csh"] root,
         hasZshExtendedGlob =
             shellType params == Zsh && (not (hasShebang root) || zshSets "extendedglob"),
+        hasZshPersistentExtendedGlob =
+            shellType params == Zsh && (not (hasShebang root) || zshSetsOutsideLocalScopes "extendedglob"),
         zshAutoloadCall =
             if shellType params == Zsh then zshAutoloadSelfCall (asFilename spec) root else Nothing,
         hasZshMultios =
@@ -815,7 +820,7 @@ zshLocalOptionScopesOf root =
             T_AnonymousFunction id _ body | zshKeepsOptionsLocal commandBuiltins body -> [(id, body)]
             _ -> []
     -- The options that checks ask about at a token, with hasErrexitAt and the like
-    checked change = change `elem` map ZshSetOption ["errexit", "pipefail", "allexport", "ksharrays"]
+    checked change = change `elem` map ZshSetOption ["errexit", "pipefail", "allexport", "ksharrays", "extendedglob"]
     -- The functions of the script by name, but not the ones that run emulate
     functions = Map.fromListWith (++) . execWriter $ doAnalysis (tell . function) root
     function t =
@@ -859,6 +864,11 @@ zshSetsLocallyAt params option t =
 hasErrexitAt params t = hasErrexit params || zshSetsLocallyAt params "errexit" t
 hasPipefailAt params t = hasPipefail params || zshSetsLocallyAt params "pipefail" t
 hasAllexportAt params t = hasAllexport params || zshSetsLocallyAt params "allexport" t
+
+-- zsh: whether EXTENDED_GLOB is on at a token: for the whole script, or in a
+-- function around it that keeps its options local and turns it on
+zshExtendedGlobAt params t =
+    hasZshPersistentExtendedGlob params || zshSetsLocallyAt params "extendedglob" t
 
 prop_zshLocalOptions1 =
     not (hasPipefail params) && not (hasErrexit params) && not (hasAllexport params)

@@ -14,7 +14,8 @@ Written by Claude.
   which sets the default of the wrong variable.
 - SC4007 (zsh): with `extendedglob`, report `X#` or `X##` at the far end of a
   `${var#pattern}` or `${var%pattern}` pattern, as in `${(M)v#[^.]##.[^.]##}`, which
-  reads 3.12 as 3.1 because `#` takes the shortest match.
+  reads 3.12 as 3.1 because `#` takes the shortest match. Codex's review found cases
+  where it was too broad, which Claude fixed.
 
 ### Fixed
 - zsh: no SC2164 in the simple, common cases where `err_return` is on at the `cd`, so a
@@ -30,14 +31,17 @@ Written by Claude.
   a condition, after `!`, in `&&` or `||`, in a pipeline of several commands, in the
   background, a coprocess or a substitution. This removes 11 SC2164 warnings on the zsh
   corpora.
-- zsh: no SC4005 for a bare `nocorrect` before `)` or a case terminator (`;;`, `;&`,
-  `;|`), as in `( nocorrect )`, which zsh accepts.
+- zsh: no SC4005 for a bare `nocorrect` where zsh accepts it: before `)` or a case
+  terminator (`;;`, `;&`, `;|`), as in `( nocorrect )`, as the condition of `if`, `elif`,
+  `while` or `until`, as in `if nocorrect; then`, and at the end of a backtick
+  substitution.
 - zsh: no SC2035 after `exec noglob`, which turns globbing off too. SC2035 now reports
   a glob inside a command substitution under `noglob`, as in `noglob echo $(rm *)`,
   where globbing is on again.
 - zsh: no SC2283 for `=cmd` (the path of `cmd`) after a command path or a command often
   given a program's path, such as `ldd`, `vim` or `strace`, as in `/usr/bin/file =ls`.
-  SC2283 now reports `=1` and other all-digit names, which zsh can't expand.
+  SC2283 now reports `=1` and other all-digit names, which are rarely command names:
+  zsh then stops with `1 not found`.
 
 ## zsherlock v1.1.0
 zsh parse errors found by zsh-syntax-highlighting's test inputs and adios-404's zsh
