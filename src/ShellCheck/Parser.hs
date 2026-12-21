@@ -3376,7 +3376,10 @@ zshNocorrectProblem = do
             <|> try (string "!" <* zshWordEnd))
     return (pos, word)
   where
-    commandEnd = eof <|> void (oneOf "\r\n;|)") <|> ampersandSeparator
+    -- zsh accepts a bare nocorrect before ) and before ;; ;& or ;| in a case,
+    -- as in `( nocorrect )`, but not before a single ;
+    commandEnd = eof <|> void (oneOf "\r\n|") <|> singleSemicolon <|> ampersandSeparator
+    singleSemicolon = try $ char ';' >> notFollowedBy2 (oneOf ";&|")
     -- Combined redirections include &>, &>> and &>|.
     ampersandSeparator = try $ char '&' >> notFollowedBy2 (char '>')
 

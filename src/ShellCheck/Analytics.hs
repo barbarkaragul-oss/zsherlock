@@ -214,6 +214,7 @@ nodeChecks = [
     ,checkZshArithmeticGlob
     ,checkZshMisplacedBang
     ,checkZshCopiedDefault
+    ,checkZshShortestRepeat
     ]
 
 optionalChecks = map fst optionalTreeChecks
@@ -5894,6 +5895,10 @@ prop_checkGlobsAsOptionsZsh1 = verifyNot checkGlobsAsOptions "#!/bin/zsh\nnoglob
 prop_checkGlobsAsOptionsZsh2 = verify checkGlobsAsOptions "#!/bin/zsh\nrm *"
 prop_checkGlobsAsOptionsZsh3 = verify checkGlobsAsOptions "#!/bin/zsh -f\nrm *"
 prop_checkGlobsAsOptionsZsh4 = verifyNot checkGlobsAsOptions "#!/bin/zsh\nunsetopt GLOB\nrm *"
+prop_checkGlobsAsOptionsZsh5 = verifyNot checkGlobsAsOptions "#!/bin/zsh\nexec noglob rm *"
+prop_checkGlobsAsOptionsZsh6 = verifyNot checkGlobsAsOptions "#!/bin/zsh\nbuiltin noglob rm *; nocorrect noglob rm *; noglob - rm *"
+prop_checkGlobsAsOptionsZsh7 = verify checkGlobsAsOptions "#!/bin/zsh\nnoglob echo $(rm *)"
+prop_checkGlobsAsOptionsZsh8 = verify checkGlobsAsOptions "#!/bin/zsh\nexec rm *"
 prop_checkGlobsAsOptions2 = verify checkGlobsAsOptions "ls ??.*"
 prop_checkGlobsAsOptions3 = verifyNot checkGlobsAsOptions "rm -- *.txt"
 prop_checkGlobsAsOptions4 = verifyNot checkGlobsAsOptions "*.txt"
@@ -9007,6 +9012,10 @@ prop_checkSecondArgIsComparisonZsh5 = verifyNot checkSecondArgIsComparison "#!/b
 prop_checkSecondArgIsComparisonZsh6 = verify checkSecondArgIsComparison "#!/bin/bash\n: =ls"
 prop_checkSecondArgIsComparisonZsh7 = verifyNot checkSecondArgIsComparison "#!/bin/zsh\nprint =g++; command =clang++"
 prop_checkSecondArgIsComparisonZsh8 = verify checkSecondArgIsComparison "#!/bin/zsh\nx =g++"
+prop_checkSecondArgIsComparisonZsh9 = verifyNot checkSecondArgIsComparison "#!/bin/zsh\n/usr/bin/file =ls; ldd =zsh; vim =foo; whence =g++"
+prop_checkSecondArgIsComparisonZsh10 = verify checkSecondArgIsComparison "#!/bin/zsh\n: =1"
+prop_checkSecondArgIsComparisonZsh11 = verify checkSecondArgIsComparison "#!/bin/zsh\nPATH =/usr/bin"
+prop_checkSecondArgIsComparisonZsh12 = verify checkSecondArgIsComparison "#!/bin/zsh\nvar =value"
 checkSecondArgIsComparison params t =
     case t of
         T_SimpleCommand _ _ (lhs:arg:_) -> sequence_ $ do
@@ -9030,8 +9039,15 @@ checkSecondArgIsComparison params t =
     isZshPath lhs arg = shellType params == Zsh && fromMaybe False (do
         cmd <- getUnquotedLiteral lhs
         '=':name <- getUnquotedLiteral arg
-        return $ cmd `elem` (commonCommands ++ [":", "command", "env", "nice", "nohup", "nocorrect", "print", "builtin", "source", ".", "where", "whence", "which", "noglob", "sudo"])
-            && not (null name) && all (\c -> isAlphaNum c || c `elem` "._-+") name)
+        return $ (not (isVariableName cmd) || cmd `elem` (commonCommands ++ zshPathTakers))
+            && not (null name) && all (\c -> isAlphaNum c || c `elem` "._-+") name
+            && not (all isDigit name))
+    -- Commands often given a program's path, as in `ldd =zsh` or `sudo =ls`
+    zshPathTakers = [":", "command", "env", "nice", "nohup", "nocorrect", "print", "builtin",
+        "source", ".", "where", "whence", "which", "noglob", "sudo", "doas", "ldd", "otool",
+        "objdump", "readelf", "nm", "strings", "stat", "readlink", "realpath", "less", "vi",
+        "vim", "nvim", "emacs", "nano", "gdb", "lldb", "strace", "ltrace", "xxd", "hexdump",
+        "md5sum", "sha1sum", "sha256sum", "shasum", "time"]
     -- We don't pinpoint exactly, but this helps cases like foo =$bar
     headId t =
         case t of
@@ -10053,7 +10069,11 @@ prop_checkZshNocorrect = all (verifyZshParseCode 4005 1)
         , "#!/bin/zsh\n'nocorrect' [[ x ]]"
         , "#!/bin/zsh\nf() { nocorrect }"
         , "#!/bin/zsh\n{ nocorrect }"
-        , "#!/bin/zsh\necho nocorrect" ]
+        , "#!/bin/zsh\necho nocorrect"
+        , "#!/bin/zsh\n( nocorrect )"
+        , "#!/bin/zsh\n(nocorrect)"
+        , "#!/bin/zsh\ncase a in a) nocorrect ;; esac"
+        , "#!/bin/zsh\ncase a in a) nocorrect;& b) : ;; esac" ]
     && verifyZshParseCode 4005 0 "#!/bin/bash\nnocorrect [[ x ]]"
 
 prop_checkZshDoubleBang = all (verifyZshParseCode 2325 1)
@@ -10324,6 +10344,128 @@ checkZshCopiedDefault params t =
     split name = case break (== '_') name of
         (part, _:rest) -> part : split rest
         (part, []) -> [part]
+
+prop_checkZshShortestRepeat1 = verify checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${(M)${\"$(python -V 2>&1)\":7}#[^.]##.[^.]##}"
+prop_checkZshShortestRepeat2 = verify checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${x#[[:space:]]#}"
+prop_checkZshShortestRepeat3 = verify checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${(M)x%[0-9]##}"
+prop_checkZshShortestRepeat4 = verify checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=\"${x%(ab)##.txt}\""
+prop_checkZshShortestRepeat5 = verifyNot checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${(M)${\"$(python -V 2>&1)\":7}##[^.]##.[^.]##}"
+prop_checkZshShortestRepeat6 = verifyNot checkZshShortestRepeat "#!/bin/zsh\nv=${x#a#}"
+prop_checkZshShortestRepeat7 = verifyNot checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${x#\"a#\"}"
+prop_checkZshShortestRepeat8 = verifyNot checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${#x}"
+prop_checkZshShortestRepeat9 = verifyNot checkZshShortestRepeat "#!/bin/bash\nshopt -s extglob\nv=${x#a#}"
+prop_checkZshShortestRepeat10 = verifyNot checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${x#*/}"
+prop_checkZshShortestRepeat11 = verifyNot checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${x#a\\#}"
+prop_checkZshShortestRepeat12 = verifyNot checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${x%%[0-9]##}"
+prop_checkZshShortestRepeat13 = verifyNot checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${x%.[^.]#}"
+prop_checkZshShortestRepeat14 = verifyNot checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${x#(#i)abc}"
+-- With EXTENDED_GLOB, X# repeats X zero or more times and X## one or more times.
+-- ${var#pattern} and ${var%pattern} take the shortest match, so a repetition at the
+-- far end of the pattern (the end for #, the start for %) matches X the fewest times
+-- possible: never for X#, once for X##. ${(M)${"$(python -V 2>&1)":7}#[^.]##.[^.]##}
+-- in oh-my-zsh's python plugin gave 3.1 for Python 3.12: ## was meant.
+checkZshShortestRepeat params t =
+    when (shellType params == Zsh && hasZshExtendedGlob params) $
+        case t of
+            T_DollarBraced id True content@(T_NormalWord _ parts)
+                | not (null parts) && unquoted (last parts) && unquoted (head parts) ->
+                    forM_ (shortest (concat (oversimplify content))) $ \(op, element, times) ->
+                        warn id 4007 $ "In ${var" ++ op ++ "pattern}, " ++ op ++ " takes the shortest match, so "
+                            ++ element ++ " here matches " ++ times ++ ". Did you mean " ++ op ++ op ++ "?"
+            _ -> return ()
+  where
+    unquoted part = case part of
+        T_DoubleQuoted {} -> False
+        T_SingleQuoted {} -> False
+        T_DollarSingleQuoted {} -> False
+        _ -> True
+
+    shortest text = do
+        rest <- afterReference (dropFlags text)
+        case rest of
+            '#':'#':_ -> Nothing
+            '#':pattern -> trailing pattern >>= \(e, n) -> return ("#", e, n)
+            '%':'%':_ -> Nothing
+            '%':pattern -> leading pattern >>= \(e, n) -> return ("%", e, n)
+            _ -> Nothing
+
+    dropFlags ('(':rest) = drop 1 (dropWhile (/= ')') rest)
+    dropFlags s = s
+
+    afterReference s = case s of
+        '#':_ -> Nothing
+        '$':'{':rest -> subscript <$> closing '{' '}' rest
+        c:rest | isVariableChar c -> Just $ subscript (dropWhile isVariableChar rest)
+        c:rest | isSpecialVariableChar c -> Just $ subscript rest
+        _ -> Nothing
+    subscript ('[':rest) = fromMaybe "" (closing '[' ']' rest)
+    subscript s = s
+
+    -- The text after the bracket that closes an open one
+    closing open close = go (1 :: Int)
+      where
+        go 0 s = Just s
+        go _ [] = Nothing
+        go n (c:s)
+            | c == open = go (n + 1) s
+            | c == close = go (n - 1) s
+            | otherwise = go n s
+
+    times "##" = "once"
+    times _ = "zero times"
+
+    trailing pattern = do
+        let ops = if "##" `isSuffixOf` pattern then "##" else "#"
+        guard $ "#" `isSuffixOf` pattern
+        let base = take (length pattern - length ops) pattern
+        guard $ not (null base) && last base `notElem` "#\\"
+        element <- lastElement base
+        guard $ element /= "*"
+        return (element ++ ops, times ops)
+
+    lastElement base = case last base of
+        ']' -> fmap (\n -> drop n base) (openingIndex '[' ']' base)
+        ')' -> do
+            n <- openingIndex '(' ')' base
+            let e = drop n base
+            guard $ not ("(#" `isPrefixOf` e)
+            return e
+        c | c `elem` "*?" -> Just [c]
+        c -> Just [c]
+
+    -- Index of the bracket that opens the one closing at the end of s
+    openingIndex open close s = go (1 :: Int) (length s - 2)
+      where
+        go n i
+            | i < 0 = Nothing
+            | s !! i == close = go (n + 1) (i - 1)
+            | s !! i == open = if n == 1 then Just i else go (n - 1) (i - 1)
+            | otherwise = go n (i - 1)
+
+    leading pattern = do
+        (element, rest) <- firstElement pattern
+        guard $ element /= "*"
+        let ops = if "##" `isPrefixOf` rest then "##" else "#"
+        guard $ "#" `isPrefixOf` rest && not ("###" `isPrefixOf` rest)
+        return (element ++ ops, times ops)
+
+    firstElement s = case s of
+        '[':rest -> do
+            after <- closing '[' ']' (dropBracketStart rest)
+            return (take (length s - length after) s, after)
+        '(':'#':_ -> Nothing
+        '(':rest -> do
+            after <- closing '(' ')' rest
+            return (take (length s - length after) s, after)
+        '\\':_ -> Nothing
+        c:rest | c `notElem` "#~^" -> Just ([c], rest)
+        _ -> Nothing
+    -- A ] or ^] right after [ is part of the set
+    dropBracketStart s = case s of
+        '^':']':rest -> rest
+        '!':']':rest -> rest
+        ']':rest -> rest
+        _ -> s
 
 return []
 runTests =  $( [| $(forAllProperties) (quickCheckWithResult (stdArgs { maxSuccess = 1 }) ) |])

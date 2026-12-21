@@ -1931,10 +1931,19 @@ zshArithmeticNames s
 -- Is this token part of a command run with zsh's noglob?
 isZshNoglobbed :: Parameters -> Token -> Bool
 isZshNoglobbed params t =
-    shellType params == Zsh && any noglobbed (NE.toList $ getPath (parentMap params) t)
+    shellType params == Zsh && any noglobbed (self : takeWhile (not . isSubstitution) up)
   where
+    self NE.:| up = getPath (parentMap params) t
+    -- A command substitution globs again, as in `noglob echo $(ls *)`
+    isSubstitution x = case x of
+        T_DollarExpansion {} -> True
+        T_Backticked {} -> True
+        T_ProcSub {} -> True
+        T_DollarBraceCommandExpansion {} -> True
+        _ -> False
+    -- exec keeps the modifiers after it, as in `exec noglob cmd *`
     noglobbed (T_SimpleCommand _ _ ws) =
-        "noglob" `elem` takeWhile (`elem` zshPrecommandModifiers) (map (fromMaybe "" . getLiteralString) ws)
+        "noglob" `elem` takeWhile (`elem` ("exec" : zshPrecommandModifiers)) (map (fromMaybe "" . getLiteralString) ws)
     noglobbed _ = False
 
 -- The name in a zsh parameter expansion with flags or prefixes, like the x in
