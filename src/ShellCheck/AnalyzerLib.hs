@@ -113,6 +113,9 @@ data Parameters = Parameters {
     -- Whether zsh's EXTENDED_GLOB syntax is expected to work: the script
     -- sets the option, or the shebang-less file is assumed to be sourced.
     hasZshExtendedGlob :: Bool,
+    -- The same, leaving out functions that keep their options local: ask
+    -- zshExtendedGlobAt about a token
+    hasZshPersistentExtendedGlob :: Bool,
     -- zsh: the command at the end of a file in the form of an autoloaded
     -- function, which calls the function of the file's name with "$@"
     zshAutoloadCall :: Maybe Id,
@@ -331,6 +334,12 @@ makeParameters spec = params
             shellType params == Zsh && containsZshOption ["globsubst"] ["sh", "ksh", "csh"] root,
         hasZshExtendedGlob =
             shellType params == Zsh && (not (hasShebang root) || zshSets "extendedglob"),
+        -- The last change outside local scopes counts: unsetopt and emulate turn it off
+        hasZshPersistentExtendedGlob =
+            shellType params == Zsh &&
+                case filter changesExtendedGlob zshPersistentChanges of
+                    [] -> not (hasShebang root)
+                    changes -> last changes == ZshSetOption "extendedglob",
         zshAutoloadCall =
             if shellType params == Zsh then zshAutoloadSelfCall (asFilename spec) root else Nothing,
         hasZshMultios =
@@ -408,6 +417,8 @@ makeParameters spec = params
     -- An option set in a function that keeps its options local is on only
     -- there: checks ask about it per token, with hasErrexitAt and the like.
     zshSetsOutsideLocalScopes option = ZshSetOption option `elem` zshPersistentChanges
+    changesExtendedGlob c =
+        c `elem` [ZshSetOption "extendedglob", ZshUnsetOption "extendedglob"] || isZshEmulation c
     zshPersistentChanges = zshScriptOptionChanges root ++ zshOptionsOutsideLocalScopes root
     -- A local glob change should not suppress warnings elsewhere. Use the
     -- stream that tracks persistent changes and the active option letters.
@@ -815,7 +826,7 @@ zshLocalOptionScopesOf root =
             T_AnonymousFunction id _ body | zshKeepsOptionsLocal commandBuiltins body -> [(id, body)]
             _ -> []
     -- The options that checks ask about at a token, with hasErrexitAt and the like
-    checked change = change `elem` map ZshSetOption ["errexit", "pipefail", "allexport", "ksharrays"]
+    checked change = change `elem` map ZshSetOption ["errexit", "pipefail", "allexport", "ksharrays", "extendedglob"]
     -- The functions of the script by name, but not the ones that run emulate
     functions = Map.fromListWith (++) . execWriter $ doAnalysis (tell . function) root
     function t =
@@ -859,6 +870,19 @@ zshSetsLocallyAt params option t =
 hasErrexitAt params t = hasErrexit params || zshSetsLocallyAt params "errexit" t
 hasPipefailAt params t = hasPipefail params || zshSetsLocallyAt params "pipefail" t
 hasAllexportAt params t = hasAllexport params || zshSetsLocallyAt params "allexport" t
+
+-- zsh: whether EXTENDED_GLOB is on at a token: for the whole script, or in a
+-- function around it that keeps its options local and turns it on
+zshExtendedGlobAt params t =
+    zshSetsLocallyAt params "extendedglob" t
+        || hasZshPersistentExtendedGlob params && not emulatesAround
+  where
+    -- emulate in a function around the token resets the options, as in
+    -- `f() { emulate -L zsh; .. }`. An outer one counts too, since a function
+    -- defined inside it often runs there.
+    emulatesAround =
+        any (any isZshEmulation . concatMap zshCommandOptionChanges . zshOwnTokens)
+            [body | T_Function _ _ _ _ body <- NE.toList $ getPath (parentMap params) t]
 
 prop_zshLocalOptions1 =
     not (hasPipefail params) && not (hasErrexit params) && not (hasAllexport params)
@@ -1931,10 +1955,19 @@ zshArithmeticNames s
 -- Is this token part of a command run with zsh's noglob?
 isZshNoglobbed :: Parameters -> Token -> Bool
 isZshNoglobbed params t =
-    shellType params == Zsh && any noglobbed (NE.toList $ getPath (parentMap params) t)
+    shellType params == Zsh && any noglobbed (self : takeWhile (not . isSubstitution) up)
   where
+    self NE.:| up = getPath (parentMap params) t
+    -- A command substitution globs again, as in `noglob echo $(ls *)`
+    isSubstitution x = case x of
+        T_DollarExpansion {} -> True
+        T_Backticked {} -> True
+        T_ProcSub {} -> True
+        T_DollarBraceCommandExpansion {} -> True
+        _ -> False
+    -- exec keeps the modifiers after it, as in `exec noglob cmd *`
     noglobbed (T_SimpleCommand _ _ ws) =
-        "noglob" `elem` takeWhile (`elem` zshPrecommandModifiers) (map (fromMaybe "" . getLiteralString) ws)
+        "noglob" `elem` takeWhile (`elem` ("exec" : zshPrecommandModifiers)) (map (fromMaybe "" . getLiteralString) ws)
     noglobbed _ = False
 
 -- The name in a zsh parameter expansion with flags or prefixes, like the x in

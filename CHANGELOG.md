@@ -3,10 +3,19 @@ Two changes from a blind reading of 20 corpus files by Claude, Codex and Gemini:
 three found the bug behind SC4006 and the SC2164 false alarms. Written by Claude; two
 reviews by Codex found cases where it was too broad, which Claude fixed.
 
+SC4007 comes from a test of human-fixed bugs: Claude and Codex, reading files from before
+the fix, both missed this one. The three other fixes are false alarms found by running
+zsherlock on the test inputs of adios-404's zsh branch (b80de75), checked against zsh 5.9.
+Written by Claude.
+
 ### Added
 - SC4006 (zsh): report `A="${B=default}"` where `A` and `B` have three or more
   `_`-separated parts and differ in one, as in spaceship-prompt's `SPACESHIP_PERL_ASYNC="${SPACESHIP_PHP_ASYNC=true}"`,
   which sets the default of the wrong variable.
+- SC4007 (zsh): with `extendedglob`, report `X#` or `X##` at the far end of a
+  `${var#pattern}` or `${var%pattern}` pattern, as in `${(M)v#[^.]##.[^.]##}`, which
+  reads 3.12 as 3.1 because `#` takes the shortest match. Codex's review found cases
+  where it was too broad, which Claude fixed.
 
 ### Fixed
 - zsh: no SC2164 in the simple, common cases where `err_return` is on at the `cd`, so a
@@ -22,6 +31,17 @@ reviews by Codex found cases where it was too broad, which Claude fixed.
   a condition, after `!`, in `&&` or `||`, in a pipeline of several commands, in the
   background, a coprocess or a substitution. This removes 11 SC2164 warnings on the zsh
   corpora.
+- zsh: no SC4005 for a bare `nocorrect` where zsh accepts it: before `)` or a case
+  terminator (`;;`, `;&`, `;|`), as in `( nocorrect )`, as the condition of `if`, `elif`,
+  `while` or `until`, as in `if nocorrect; then`, and at the end of a backtick
+  substitution.
+- zsh: no SC2035 after `exec noglob`, which turns globbing off too. SC2035 now reports
+  a glob inside a command substitution under `noglob`, as in `noglob echo $(rm *)`,
+  where globbing is on again.
+- zsh: no SC2283 for `=cmd` (the path of `cmd`) after a command path or a command often
+  given a program's path, such as `ldd`, `vim` or `strace`, as in `/usr/bin/file =ls`.
+  SC2283 now reports `=1` and other all-digit names, which are rarely command names:
+  zsh then stops with `1 not found`.
 
 ## zsherlock v1.1.0
 zsh parse errors found by zsh-syntax-highlighting's test inputs and adios-404's zsh
