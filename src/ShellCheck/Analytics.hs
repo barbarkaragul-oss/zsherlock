@@ -10368,6 +10368,7 @@ prop_checkZshShortestRepeatLocal5 = verifyNot checkZshShortestRepeat "#!/bin/zsh
 prop_checkZshShortestRepeatLocal6 = verify checkZshShortestRepeat "#!/bin/zsh\nunsetopt extendedglob\nsetopt extendedglob\nv=${(M)x#a#}"
 prop_checkZshShortestRepeatLocal7 = verifyNot checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nf() { emulate -L zsh; v=${(M)x#a#}; }"
 prop_checkZshShortestRepeatLocal8 = verify checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nf() { emulate -L zsh; setopt extendedglob; v=${(M)x#a#}; }"
+prop_checkZshShortestRepeatLocal10 = verifyNot checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nf() { emulate -L zsh; g() { v=${(M)x#a#}; }; g; }"
 prop_checkZshShortestRepeatLocal9 = verifyNot checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nemulate zsh\nv=${(M)x#a#}"
 prop_checkZshShortestRepeat1 = verify checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${(M)${\"$(python -V 2>&1)\":7}#[^.]##.[^.]##}"
 prop_checkZshShortestRepeat2 = verify checkZshShortestRepeat "#!/bin/zsh\nsetopt extendedglob\nv=${x#[[:space:]]#}"

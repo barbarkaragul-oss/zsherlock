@@ -877,12 +877,12 @@ zshExtendedGlobAt params t =
     zshSetsLocallyAt params "extendedglob" t
         || hasZshPersistentExtendedGlob params && not emulatesAround
   where
-    -- emulate in the function around the token resets the options, as in
-    -- `f() { emulate -L zsh; .. }`
+    -- emulate in a function around the token resets the options, as in
+    -- `f() { emulate -L zsh; .. }`. An outer one counts too, since a function
+    -- defined inside it often runs there.
     emulatesAround =
-        case [body | T_Function _ _ _ _ body <- NE.toList $ getPath (parentMap params) t] of
-            body:_ -> any isZshEmulation $ concatMap zshCommandOptionChanges (zshOwnTokens body)
-            [] -> False
+        any (any isZshEmulation . concatMap zshCommandOptionChanges . zshOwnTokens)
+            [body | T_Function _ _ _ _ body <- NE.toList $ getPath (parentMap params) t]
 
 prop_zshLocalOptions1 =
     not (hasPipefail params) && not (hasErrexit params) && not (hasAllexport params)
