@@ -1,4 +1,4 @@
-## Unreleased
+## zsherlock v1.2.0
 Two changes from a blind reading of 20 corpus files by Claude, Codex and Gemini: all
 three found the bug behind SC4006 and the SC2164 false alarms. Written by Claude; two
 reviews by Codex found cases where it was too broad, which Claude fixed.
